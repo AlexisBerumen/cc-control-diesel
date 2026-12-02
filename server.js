@@ -208,6 +208,14 @@ async function initializeDatabase() {
     ALTER TABLE fuel_records ADD COLUMN IF NOT EXISTS fuel_source TEXT;
     ALTER TABLE fuel_records DROP CONSTRAINT IF EXISTS fuel_records_fuel_source_check;
     ALTER TABLE fuel_records ADD CONSTRAINT fuel_records_fuel_source_check CHECK (fuel_source IS NULL OR fuel_source IN ('hobbs', 'orla', 'pilot'));
+    ALTER TABLE fuel_records ADD COLUMN IF NOT EXISTS record_type TEXT NOT NULL DEFAULT 'vehicle';
+    ALTER TABLE fuel_records DROP CONSTRAINT IF EXISTS fuel_records_record_type_check;
+    ALTER TABLE fuel_records ADD CONSTRAINT fuel_records_record_type_check CHECK (record_type IN ('vehicle', 'corral_arena'));
+    ALTER TABLE fuel_records ADD COLUMN IF NOT EXISTS corral_arena_code TEXT;
+    ALTER TABLE fuel_records ADD COLUMN IF NOT EXISTS comments TEXT;
+    ALTER TABLE fuel_records ALTER COLUMN unit_id DROP NOT NULL;
+    ALTER TABLE fuel_records ALTER COLUMN odometer DROP NOT NULL;
+    ALTER TABLE fuel_records ALTER COLUMN odometer_file DROP NOT NULL;
     ALTER TABLE fuel_tanks ADD COLUMN IF NOT EXISTS minimum_gallons NUMERIC(12,2) NOT NULL DEFAULT 500 CHECK (minimum_gallons >= 0);
     ALTER TABLE fuel_inventory_movements DROP CONSTRAINT IF EXISTS fuel_inventory_movements_movement_type_check;
     ALTER TABLE fuel_inventory_movements ADD CONSTRAINT fuel_inventory_movements_movement_type_check CHECK (movement_type IN ('purchase', 'fuel_load', 'adjustment_in', 'adjustment_out'));
@@ -638,7 +646,7 @@ async function handleApi(request, response, url) {
       COALESCE(p.recorded_by_email, a.recorded_by_email, f.driver_name, 'Sistema') AS "recordedBy",
       CASE
         WHEN m.movement_type = 'purchase' THEN 'Compra de diésel'
-        WHEN m.movement_type = 'fuel_load' THEN CONCAT('Carga ', COALESCE(f.folio, 'registrada'), ' · Unidad ', COALESCE(f.unit_number, ''))
+        WHEN m.movement_type = 'fuel_load' THEN CONCAT('Carga ', COALESCE(f.folio, 'registrada'), ' · ', CASE WHEN f.record_type = 'corral_arena' THEN CONCAT('Bidón Corral Arena · Código: ', COALESCE(f.corral_arena_code, 'No indicado')) ELSE CONCAT('Unidad ', COALESCE(f.unit_number, '')) END, CASE WHEN COALESCE(f.comments, '') <> '' THEN CONCAT(' · ', f.comments) ELSE '' END)
         WHEN m.movement_type = 'adjustment_in' THEN CONCAT('Ajuste de entrada: ', COALESCE(a.reason, 'Sin motivo'))
         ELSE CONCAT('Ajuste de salida: ', COALESCE(a.reason, 'Sin motivo'))
       END AS detail,
@@ -867,7 +875,7 @@ async function handleApi(request, response, url) {
     const requestedLimit = Number.parseInt(url.searchParams.get('limit') || String(recordsPageSize), 10);
     const limit = exportAll ? maxRecordsExport : Math.min(maxRecordsPageSize, Math.max(1, Number.isSafeInteger(requestedLimit) ? requestedLimit : recordsPageSize));
     const requestedSafePage = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
-    const columns = 'id, folio, created_at AS "createdAt", unit_id AS "unitId", unit_number AS "unitNumber", identifier AS plates, driver_name AS "driverName", odometer, gallons, amount, station, fuel_source AS "fuelSource", ticket_file AS "ticketFile", odometer_file AS "odometerFile", ticket_url AS "ticketUrl", odometer_url AS "odometerUrl", odometer_warning AS "odometerWarning", odometer_reference AS "odometerReference", odometer_difference AS "odometerDifference"';
+    const columns = 'id, folio, created_at AS "createdAt", unit_id AS "unitId", unit_number AS "unitNumber", identifier AS plates, driver_name AS "driverName", odometer, gallons, amount, station, fuel_source AS "fuelSource", record_type AS "recordType", corral_arena_code AS "corralArenaCode", comments, ticket_file AS "ticketFile", odometer_file AS "odometerFile", ticket_url AS "ticketUrl", odometer_url AS "odometerUrl", odometer_warning AS "odometerWarning", odometer_reference AS "odometerReference", odometer_difference AS "odometerDifference"';
     const motiveColumns = session.role === 'admin' ? ', motive_assignment_status AS "motiveAssignmentStatus", motive_assignment_message AS "motiveAssignmentMessage", motive_assignment_updated_at AS "motiveAssignmentUpdatedAt"' : '';
     const countResult = await pool.query(`SELECT COUNT(*)::integer AS total FROM fuel_records ${filter.where}`, filter.values);
     const total = countResult.rows[0].total;
@@ -943,22 +951,27 @@ async function handleApi(request, response, url) {
   }
   if (url.pathname === '/api/records' && request.method === 'POST') {
     const body = await readJson(request);
-    const id = cleanText(body.id, 80) || crypto.randomUUID(), odometer = Number(body.odometer), gallons = Number(body.gallons), amount = body.amount === null || body.amount === '' || body.amount === undefined ? null : Number(body.amount);
-    const driverId = cleanText(body.driverId, 100), fuelSource = cleanText(body.fuelSource, 20).toLowerCase(), pilotLocation = cleanText(body.station, 120), ticketFile = cleanText(body.ticketFile, 180), odometerFile = cleanText(body.odometerFile, 180), ticketUrl = cleanText(body.ticketUrl, 1_000), odometerUrl = cleanText(body.odometerUrl, 1_000);
+    const id = cleanText(body.id, 80) || crypto.randomUUID(), recordType = cleanText(body.recordType, 30) === 'corral_arena' ? 'corral_arena' : 'vehicle', gallons = Number(body.gallons), amount = body.amount === null || body.amount === '' || body.amount === undefined ? null : Number(body.amount);
+    const isCorralArena = recordType === 'corral_arena', odometer = isCorralArena ? null : Number(body.odometer), corralArenaCode = cleanText(body.corralArenaCode, 60), comments = cleanText(body.comments, 500);
+    const driverId = cleanText(body.driverId, 100), corralArenaResponsible = cleanText(body.driverName, 120), fuelSource = cleanText(body.fuelSource, 20).toLowerCase(), pilotLocation = cleanText(body.station, 120), ticketFile = cleanText(body.ticketFile, 180), odometerFile = cleanText(body.odometerFile, 180), ticketUrl = cleanText(body.ticketUrl, 1_000), odometerUrl = cleanText(body.odometerUrl, 1_000);
     const tankLocation = fuelSource === 'hobbs' ? 'Hobbs' : fuelSource === 'orla' ? 'Orla' : null;
     const station = fuelSource === 'pilot' ? pilotLocation : tankLocation;
-    if (!cleanText(body.unitId, 80) || !Number.isInteger(odometer) || odometer <= 0 || !Number.isFinite(gallons) || gallons <= 0 || gallons > maxGallonsPerLoad || !['hobbs', 'orla', 'pilot'].includes(fuelSource) || !station || (amount !== null && (!Number.isFinite(amount) || amount <= 0)) || (fuelSource === 'pilot' && amount === null) || !driverId || !ticketFile || !odometerFile || !isCloudinaryEvidenceUrl(ticketUrl) || !isCloudinaryEvidenceUrl(odometerUrl)) { sendJson(response, 400, { error: `Datos de carga incompletos o no válidos. Pilot requiere ubicación e importe. Máximo: ${maxGallonsPerLoad} galones.` }); return true; }
-    const unitResult = await pool.query('SELECT id, number, identifier, motive_vehicle_id, motive_odometer FROM units WHERE id = $1', [body.unitId]);
-    if (!unitResult.rowCount) { sendJson(response, 400, { error: 'La unidad seleccionada no existe.' }); return true; }
-    const unit = unitResult.rows[0];
-    const previousResult = await pool.query('SELECT MAX(odometer) AS odometer FROM fuel_records WHERE unit_id = $1', [unit.id]);
-    const odometerReference = Math.floor(Math.max(Number(unit.motive_odometer || 0), Number(previousResult.rows[0].odometer || 0)));
-    if (odometerReference && odometer > odometerReference + maxOdometerJump) { sendJson(response, 400, { error: `El odómetro excede por más de ${maxOdometerJump.toLocaleString('en-US')} millas la referencia de ${odometerReference.toLocaleString('en-US')} millas. Verifica que no haya un cero de más.` }); return true; }
-    const odometerDifference = odometerReference ? odometer - odometerReference : 0;
-    const odometerWarning = odometerDifference > odometerWarningJump;
-    const driverResult = await pool.query('SELECT id, name, motive_driver_id FROM drivers WHERE id = $1 AND active = TRUE', [driverId]);
-    if (!driverResult.rowCount) { sendJson(response, 400, { error: 'Selecciona un chofer válido de la lista.' }); return true; }
-    const driver = driverResult.rows[0], client = await pool.connect();
+    if ((!isCorralArena && (!cleanText(body.unitId, 80) || !Number.isInteger(odometer) || odometer <= 0 || !driverId || !odometerFile || !isCloudinaryEvidenceUrl(odometerUrl))) || (isCorralArena && (!corralArenaCode || !corralArenaResponsible || !tankLocation)) || !Number.isFinite(gallons) || gallons <= 0 || gallons > maxGallonsPerLoad || !['hobbs', 'orla', 'pilot'].includes(fuelSource) || !station || (amount !== null && (!Number.isFinite(amount) || amount <= 0)) || (fuelSource === 'pilot' && amount === null) || !ticketFile || !isCloudinaryEvidenceUrl(ticketUrl)) { sendJson(response, 400, { error: `Datos de carga incompletos o no válidos. Pilot requiere ubicación e importe; Bidón Corral Arena requiere código, responsable y Hobbs u Orla. Máximo: ${maxGallonsPerLoad} galones.` }); return true; }
+    let unit = null, driver = null, odometerReference = 0, odometerDifference = 0, odometerWarning = false;
+    if (!isCorralArena) {
+      const unitResult = await pool.query('SELECT id, number, identifier, motive_vehicle_id, motive_odometer FROM units WHERE id = $1', [body.unitId]);
+      if (!unitResult.rowCount) { sendJson(response, 400, { error: 'La unidad seleccionada no existe.' }); return true; }
+      unit = unitResult.rows[0];
+      const previousResult = await pool.query('SELECT MAX(odometer) AS odometer FROM fuel_records WHERE unit_id = $1', [unit.id]);
+      odometerReference = Math.floor(Math.max(Number(unit.motive_odometer || 0), Number(previousResult.rows[0].odometer || 0)));
+      if (odometerReference && odometer > odometerReference + maxOdometerJump) { sendJson(response, 400, { error: `El odómetro excede por más de ${maxOdometerJump.toLocaleString('en-US')} millas la referencia de ${odometerReference.toLocaleString('en-US')} millas. Verifica que no haya un cero de más.` }); return true; }
+      odometerDifference = odometerReference ? odometer - odometerReference : 0;
+      odometerWarning = odometerDifference > odometerWarningJump;
+      const driverResult = await pool.query('SELECT id, name, motive_driver_id FROM drivers WHERE id = $1 AND active = TRUE', [driverId]);
+      if (!driverResult.rowCount) { sendJson(response, 400, { error: 'Selecciona un chofer válido de la lista.' }); return true; }
+      driver = driverResult.rows[0];
+    } else driver = { id: null, name: corralArenaResponsible };
+    const client = await pool.connect();
     let savedRecord;
     try {
       await client.query('BEGIN');
@@ -974,15 +987,15 @@ async function handleApi(request, response, url) {
         const deducted = await client.query('UPDATE fuel_tanks SET balance_gallons = balance_gallons - $1, updated_at = NOW() WHERE location = $2 RETURNING balance_gallons AS "balanceGallons"', [gallons, tankLocation]);
         balanceAfter = deducted.rows[0].balanceGallons;
       }
-      const inserted = await client.query('INSERT INTO fuel_records (id, folio, unit_id, unit_number, identifier, driver_id, driver_name, odometer, gallons, amount, station, fuel_source, ticket_file, odometer_file, ticket_url, odometer_url, motive_assignment_status, motive_assignment_message, odometer_warning, odometer_reference, odometer_difference) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21) RETURNING record_id, created_at', [id, `PENDING-${id}`, unit.id, unit.number, unit.identifier, driver.id, driver.name, odometer, gallons, amount, station, fuelSource, ticketFile, odometerFile, ticketUrl, odometerUrl, 'processing', 'Validando asignacion con Motive...', odometerWarning, odometerReference || null, odometerDifference || null]);
+      const inserted = await client.query('INSERT INTO fuel_records (id, folio, unit_id, unit_number, identifier, driver_id, driver_name, odometer, gallons, amount, station, fuel_source, record_type, corral_arena_code, comments, ticket_file, odometer_file, ticket_url, odometer_url, motive_assignment_status, motive_assignment_message, odometer_warning, odometer_reference, odometer_difference) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24) RETURNING record_id, created_at', [id, `PENDING-${id}`, unit?.id || null, isCorralArena ? 'BIDÓN CORRAL ARENA' : unit.number, isCorralArena ? `Código: ${corralArenaCode}` : unit.identifier, driver.id, driver.name, odometer, gallons, amount, station, fuelSource, recordType, corralArenaCode || null, comments || null, ticketFile, odometerFile || null, ticketUrl, odometerUrl || null, isCorralArena ? 'not_applicable' : 'processing', isCorralArena ? 'Carga de bidón: no aplica asignación de Motive.' : 'Validando asignacion con Motive...', odometerWarning, odometerReference || null, odometerDifference || null]);
       const row = inserted.rows[0], folio = `DC-${new Date(row.created_at).getFullYear()}-${String(row.record_id).padStart(5, '0')}`;
       if (tankLocation) await client.query('INSERT INTO fuel_inventory_movements (tank_location, movement_type, gallons, balance_after, reference_id) VALUES ($1, $2, $3, $4, $5)', [tankLocation, 'fuel_load', -gallons, balanceAfter, id]);
-      const saved = await client.query('UPDATE fuel_records SET folio = $1 WHERE record_id = $2 RETURNING id, folio, created_at AS "createdAt", unit_id AS "unitId", unit_number AS "unitNumber", identifier AS plates, driver_name AS "driverName", odometer, gallons, amount, station, fuel_source AS "fuelSource", ticket_file AS "ticketFile", odometer_file AS "odometerFile", ticket_url AS "ticketUrl", odometer_url AS "odometerUrl", odometer_warning AS "odometerWarning", odometer_reference AS "odometerReference", odometer_difference AS "odometerDifference"', [folio, row.record_id]);
+      const saved = await client.query('UPDATE fuel_records SET folio = $1 WHERE record_id = $2 RETURNING id, folio, created_at AS "createdAt", unit_id AS "unitId", unit_number AS "unitNumber", identifier AS plates, driver_name AS "driverName", odometer, gallons, amount, station, fuel_source AS "fuelSource", record_type AS "recordType", corral_arena_code AS "corralArenaCode", comments, ticket_file AS "ticketFile", odometer_file AS "odometerFile", ticket_url AS "ticketUrl", odometer_url AS "odometerUrl", odometer_warning AS "odometerWarning", odometer_reference AS "odometerReference", odometer_difference AS "odometerDifference"', [folio, row.record_id]);
       await client.query('COMMIT'); savedRecord = saved.rows[0];
     } catch (error) { await client.query('ROLLBACK'); if (error.code === '23505') sendJson(response, 409, { error: 'Esta carga ya fue registrada.' }); else if (error.code === 'INSUFFICIENT_TANK_FUEL') sendJson(response, 422, { error: error.message }); else throw error; }
     finally { client.release(); }
     if (!savedRecord) return true;
-    const assignment = await synchronizeMotivePermanentDriver(unit, driver);
+    const assignment = isCorralArena ? { status: 'not_applicable', message: 'Carga de bidón: no aplica asignación de Motive.' } : await synchronizeMotivePermanentDriver(unit, driver);
     const assignmentResult = await pool.query('UPDATE fuel_records SET motive_assignment_status = $1, motive_assignment_message = $2, motive_assignment_updated_at = NOW() WHERE id = $3 RETURNING motive_assignment_status AS "motiveAssignmentStatus", motive_assignment_message AS "motiveAssignmentMessage", motive_assignment_updated_at AS "motiveAssignmentUpdatedAt"', [assignment.status, assignment.message, savedRecord.id]);
     const isOwner = await isAdmin(request);
     sendJson(response, 201, isOwner ? { ...savedRecord, ...assignmentResult.rows[0] } : savedRecord);

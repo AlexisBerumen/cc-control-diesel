@@ -65,6 +65,15 @@
 
       <section class="layout">
         <form id="fuel-form" class="card form-card" novalidate>
+          <div class="load-type-selector">
+            <label for="record-type">Tipo de carga</label>
+            <select id="record-type" name="recordType">
+              <option value="vehicle">Carga para una unidad</option>
+              <option value="corral_arena">Bidón para Corral Arena</option>
+            </select>
+            <p id="record-type-help" class="field-help">Selecciona esta opción solo si el diésel se entrega en un bidón y no corresponde a una unidad de Motive.</p>
+          </div>
+          <div id="vehicle-load-fields">
           <div class="section-title"><span class="step">1</span><div><h2>Unidad</h2><p>Busca y toca tu unidad en la lista.</p></div></div>
           <label for="unit-search">Buscar mi unidad</label>
           <div class="autocomplete">
@@ -74,11 +83,19 @@
           <p id="unit-help" class="field-help">Escribe algunas letras o números y toca la unidad correcta.</p>
           <div id="selected-unit" class="unit-confirmation" hidden></div>
           <p id="unit-error" class="error" role="alert"></p>
+          </div>
+          <div id="corral-arena-fields" class="corral-arena-fields" hidden>
+            <div class="section-title"><span class="step">1</span><div><h2>Bidón para Corral Arena</h2><p>Esta carga descuenta inventario de Hobbs u Orla, sin relacionarla con una unidad de Motive.</p></div></div>
+            <label for="corral-arena-code">Código de Corral Arena</label>
+            <input id="corral-arena-code" name="corralArenaCode" type="text" maxlength="60" autocomplete="off" placeholder="Escribe el código autorizado" />
+            <p class="field-help">Registra el código proporcionado para identificar esta entrega.</p>
+            <p id="corral-arena-code-error" class="error" role="alert"></p>
+          </div>
 
           <div class="divider"></div>
           <div class="section-title"><span class="step">2</span><div><h2>Datos de la carga</h2><p>Usa los valores que aparecen en el ticket o bomba.</p></div></div>
           <div class="field-grid">
-            <div class="full-width">
+            <div id="vehicle-driver-field" class="full-width">
               <label for="driver-search">Buscar mi nombre</label>
               <div class="autocomplete">
                 <input id="driver-search" name="driverSearch" type="text" autocomplete="off" placeholder="Escribe algunas letras de tu nombre" aria-describedby="driver-help" required />
@@ -88,7 +105,13 @@
               <div id="selected-driver" class="unit-confirmation" hidden></div>
               <p id="driver-error" class="error" role="alert"></p>
             </div>
-            <div>
+            <div id="corral-arena-responsible-field" class="full-width" hidden>
+              <label for="corral-arena-responsible">Nombre de quien recibe</label>
+              <input id="corral-arena-responsible" name="corralArenaResponsible" type="text" maxlength="120" autocomplete="name" placeholder="Nombre de la persona de Corral Arena" />
+              <p class="field-help">Indica quién recibe el diésel en el bidón.</p>
+              <p id="corral-arena-responsible-error" class="error" role="alert"></p>
+            </div>
+            <div id="odometer-field">
               <label for="odometer">Odómetro (millas)</label>
               <input id="odometer" name="odometer" type="text" inputmode="numeric" pattern="[0-9,]*" autocomplete="off" placeholder="Ej. 154,320" required />
               <p id="odometer-note" class="field-help">Selecciona una unidad para validar el kilometraje.</p>
@@ -124,11 +147,16 @@
               <p class="field-help">Indica la ciudad o la ubicación donde cargaste.</p>
               <p id="station-error" class="error" role="alert"></p>
             </div>
+            <div class="full-width">
+              <label for="comments">Comentarios (opcional)</label>
+              <textarea id="comments" name="comments" maxlength="500" rows="3" placeholder="Describe brevemente una incidencia con la bomba o alguna excepción."></textarea>
+              <p class="field-help">Ejemplo: la bomba se detuvo, el ticket no imprimió o hubo una excepción autorizada.</p>
+            </div>
           </div>
           <output id="price-output" class="price-output" hidden></output>
 
           <div class="divider"></div>
-          <div class="section-title"><span class="step">3</span><div><h2>Evidencias</h2><p>Ambas fotos son obligatorias y deben ser legibles.</p></div></div>
+          <div class="section-title"><span class="step">3</span><div><h2>Evidencias</h2><p id="evidence-help">Ambas fotos son obligatorias y deben ser legibles.</p></div></div>
           <div class="upload-grid">
             <label class="upload-box" id="ticket-box" for="ticket-photo">
               <input id="ticket-photo" name="ticketPhoto" type="file" accept="image/*" capture="environment" required />
@@ -137,7 +165,7 @@
               <small>JPG, PNG o HEIC</small>
               <span class="file-name">Toca aquí para tomar la foto</span>
             </label>
-            <label class="upload-box" id="odometer-box" for="odometer-photo">
+            <label id="odometer-evidence-field" class="upload-box" for="odometer-photo">
               <input id="odometer-photo" name="odometerPhoto" type="file" accept="image/*" capture="environment" required />
               <span class="upload-icon">◉</span>
               <strong>Tomar foto del odómetro</strong>
@@ -236,7 +264,7 @@
           <div class="table-wrap"><table class="fuel-purchase-table"><thead><tr><th>Fecha</th><th>Bomba</th><th>Galones</th><th>Factura</th><th>Registró</th></tr></thead><tbody id="fuel-purchases-body"><tr class="empty"><td colspan="5">Aún no hay compras registradas.</td></tr></tbody></table></div>
         </div>
         <div class="driver-assignment-log">
-          <div class="records-heading"><div><p class="eyebrow">Bitácora de existencias</p><h3>Movimientos por bomba</h3><p class="muted">Incluye compras, cargas de unidades y ajustes autorizados.</p></div></div>
+          <div class="records-heading"><div><p class="eyebrow">Bitácora de existencias</p><h3>Movimientos por bomba</h3><p class="muted">Incluye compras, cargas de unidades o bidones y ajustes autorizados.</p></div></div>
           <div class="table-wrap"><table class="fuel-movements-table"><thead><tr><th>Fecha</th><th>Bomba</th><th>Movimiento</th><th>Galones</th><th>Saldo</th><th>Detalle / responsable</th></tr></thead><tbody id="fuel-movements-body"><tr class="empty"><td colspan="6">Aún no hay movimientos registrados.</td></tr></tbody></table></div>
         </div>
       </section>

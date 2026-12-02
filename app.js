@@ -44,6 +44,11 @@ function save(key, value) { localStorage.setItem(key, JSON.stringify(value)); }
 function money(value) { return new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(Number(value || 0)); }
 function number(value) { return new Intl.NumberFormat('es-MX', { maximumFractionDigits: 2 }).format(Number(value || 0)); }
 function fuelSourceLabel(source) { return source === 'hobbs' ? 'Bomba C&C — Hobbs' : source === 'orla' ? 'Bomba C&C — Orla' : source === 'pilot' ? 'Pilot' : 'No indicado'; }
+function isCorralArenaLoad() { return $('#record-type')?.value === 'corral_arena'; }
+function corralArenaDestination() {
+  const code = $('#corral-arena-code')?.value.trim();
+  return `Bidón Corral Arena${code ? ` · Código: ${code}` : ''}`;
+}
 function tankBalance(location) { return Number(fuelInventory.find((tank) => tank.location === location)?.balanceGallons || 0); }
 function tankMinimum(location) { return Number(fuelInventory.find((tank) => tank.location === location)?.minimumGallons ?? 500); }
 function tankStatus(location) {
@@ -88,7 +93,7 @@ function renderFuelPurchases() {
     : '<tr class="empty"><td colspan="5">Aún no hay compras registradas.</td></tr>';
 }
 function movementLabel(type) {
-  return ({ purchase: 'Compra de diésel', fuel_load: 'Carga de unidad', adjustment_in: 'Ajuste: entrada', adjustment_out: 'Ajuste: salida' })[type] || type;
+  return ({ purchase: 'Compra de diésel', fuel_load: 'Salida por carga', adjustment_in: 'Ajuste: entrada', adjustment_out: 'Ajuste: salida' })[type] || type;
 }
 function renderFuelInventoryMovements() {
   const body = $('#fuel-movements-body');
@@ -130,7 +135,7 @@ function lastOdometer(unitId) {
   return Math.max(recordOdometer, motiveOdometer) || undefined;
 }
 function unitDescription(unit) { return unit?.description || 'Sin descripción'; }
-function recordUnitDescription(record) { return unitDescription(units.find((unit) => unit.id === record.unitId)); }
+function recordUnitDescription(record) { return record.recordType === 'corral_arena' ? `Código: ${record.corralArenaCode || 'No indicado'}` : unitDescription(units.find((unit) => unit.id === record.unitId)); }
 function renderUnitCatalog() {
   const totalPages = Math.max(1, Math.ceil(units.length / unitCatalogPageSize));
   unitCatalogPage = Math.min(Math.max(1, unitCatalogPage), totalPages);
@@ -150,7 +155,8 @@ function motiveAssignmentLabel(record) {
     already_assigned: 'Motive: ya asignado',
     updated: 'Motive: chofer actualizado',
     pending: 'Motive: pendiente',
-    processing: 'Motive: verificando'
+    processing: 'Motive: verificando',
+    not_applicable: 'Motive: no aplica'
   };
   return labels[record.motiveAssignmentStatus] || 'Motive: no disponible';
 }
@@ -201,11 +207,17 @@ function updateRecordsPagination() {
 function renderRecords() {
   const body = $('#records-body');
   if (!records.length) body.innerHTML = '<tr class="empty"><td colspan="8">Aún no hay cargas registradas.</td></tr>';
-  else body.innerHTML = records.map(r => `<tr><td>${esc(r.folio)}</td><td>${new Date(r.createdAt).toLocaleString('es-MX', { dateStyle:'short', timeStyle:'short' })}</td><td><strong>${esc(r.unitNumber)}</strong><br><small>${esc(r.driverName || 'No registrado')} · ${esc(recordUnitDescription(r))}<br>${esc(fuelSourceLabel(r.fuelSource))}${r.fuelSource === 'pilot' ? ` · ${esc(r.station)}` : ''}</small></td><td>${number(r.odometer)} mi</td><td>${number(r.gallons)} gal</td><td>${r.amount === null || r.amount === undefined ? 'Bomba C&C' : money(r.amount)}</td><td>${r.ticketUrl && r.odometerUrl ? `<a class="evidence-link" href="${esc(r.ticketUrl)}" target="_blank" rel="noopener">Ticket</a><a class="evidence-link" href="${esc(r.odometerUrl)}" target="_blank" rel="noopener">Odómetro</a>` : 'No disponible'}</td><td><span class="status">Completo</span></td></tr>`).join('');
+  else body.innerHTML = records.map(r => {
+    const isCorral = r.recordType === 'corral_arena';
+    const destination = isCorral ? 'Bidón Corral Arena' : r.unitNumber;
+    const odometer = isCorral ? 'No aplica' : `${number(r.odometer)} mi`;
+    const evidence = r.ticketUrl ? `<a class="evidence-link" href="${esc(r.ticketUrl)}" target="_blank" rel="noopener">Ticket / bomba</a>${r.odometerUrl ? `<a class="evidence-link" href="${esc(r.odometerUrl)}" target="_blank" rel="noopener">Odómetro</a>` : ''}` : 'No disponible';
+    return `<tr><td>${esc(r.folio)}</td><td>${new Date(r.createdAt).toLocaleString('es-MX', { dateStyle:'short', timeStyle:'short' })}</td><td><strong>${esc(destination)}</strong><br><small>${esc(r.driverName || 'No registrado')} · ${esc(recordUnitDescription(r))}<br>${esc(fuelSourceLabel(r.fuelSource))}${r.fuelSource === 'pilot' ? ` · ${esc(r.station)}` : ''}${r.comments ? `<br>Comentario: ${esc(r.comments)}` : ''}</small></td><td>${odometer}</td><td>${number(r.gallons)} gal</td><td>${r.amount === null || r.amount === undefined ? 'Bomba C&C' : money(r.amount)}</td><td>${evidence}</td><td><span class="status">Completo</span></td></tr>`;
+  }).join('');
   const renderedRows = [...$('#records-body').querySelectorAll('tr')];
   renderedRows.forEach((row, index) => {
     const record = records[index];
-    if (!record || !record.odometerWarning) return;
+    if (!record || record.recordType === 'corral_arena' || !record.odometerWarning) return;
     const difference = Number(record.odometerDifference || 0);
     row.classList.add('odometer-warning-row');
     if (row.children[3]) row.children[3].innerHTML = `${number(record.odometer)} mi<br><small class="odometer-warning-badge">⚠ Revisar: +${number(difference)} mi vs. referencia</small>`;
@@ -214,6 +226,7 @@ function renderRecords() {
     const record = records[index];
     if (!record || !row.lastElementChild) return;
     row.lastElementChild.innerHTML = `<span class="status">Completo</span><br><small title="${esc(record.motiveAssignmentMessage || '')}">${esc(motiveAssignmentLabel(record))}</small>`;
+    if (record.recordType === 'corral_arena') return;
     const motiveOdometer = Number(units.find((unit) => unit.id === record.unitId)?.motiveOdometer || 0);
     if (motiveOdometer && Number(record.odometer) > motiveOdometer + maxOdometerJump) row.lastElementChild.insertAdjacentHTML('beforeend', `<br><button class="odometer-reset" type="button" data-reset-odometer="${esc(record.id)}">Corregir con Motive</button>`);
   });
@@ -721,6 +734,7 @@ function updateDriverSuggestions() {
 }
 function setError(id, message) { $(id).textContent = message; }
 function odometerCaution() {
+  if (isCorralArenaLoad()) return null;
   const odometer = odometerValue();
   const previous = selectedUnit && lastOdometer(selectedUnit.id);
   if (!previous || odometer <= previous + odometerWarningJump || odometer > previous + maxOdometerJump) return null;
@@ -730,6 +744,12 @@ function odometerCautionText(caution = odometerCaution()) {
   return caution ? `⚠ Atención: está ${number(caution.difference)} millas arriba de la referencia (${number(caution.previous)} mi). Si ya revisaste el odómetro y el número es correcto, puedes continuar; se te pedirá confirmarlo antes de guardar.` : '';
 }
 function validateOdometer(show = true) {
+  if (isCorralArenaLoad()) {
+    if (show) setError('#odometer-error', '');
+    $('#odometer-warning').textContent = '';
+    $('#odometer').classList.remove('input-invalid', 'input-warning');
+    return true;
+  }
   const odometer = odometerValue();
   const previous = selectedUnit && lastOdometer(selectedUnit.id);
   let message = '';
@@ -761,40 +781,75 @@ function updateFuelSourceFields() {
   else if (pilot) $('#fuel-source-note').textContent = 'Indica la ubicación de Pilot y el importe total del ticket.';
   else $('#fuel-source-note').textContent = 'Selecciona la bomba o gasolinera donde cargaste.';
 }
+function updateRecordTypeFields() {
+  const corralArena = isCorralArenaLoad();
+  $('#vehicle-load-fields').hidden = corralArena;
+  $('#corral-arena-fields').hidden = !corralArena;
+  $('#vehicle-driver-field').hidden = corralArena;
+  $('#corral-arena-responsible-field').hidden = !corralArena;
+  $('#odometer-field').hidden = corralArena;
+  $('#odometer-evidence-field').hidden = corralArena;
+  $('#corral-arena-code').required = corralArena;
+  $('#corral-arena-responsible').required = corralArena;
+  $('#odometer').required = !corralArena;
+  $('#odometer-photo').required = !corralArena;
+  $('#evidence-help').textContent = corralArena ? 'La foto de la bomba o ticket es obligatoria y debe ser legible.' : 'Ambas fotos son obligatorias y deben ser legibles.';
+  const pilotOption = $('#fuel-source').querySelector('option[value="pilot"]');
+  pilotOption.disabled = corralArena;
+  pilotOption.hidden = corralArena;
+  if (corralArena && $('#fuel-source').value === 'pilot') $('#fuel-source').value = '';
+  if (corralArena) {
+    $('#station').value = '';
+    $('#amount').value = '';
+    setError('#unit-error', '');
+    setError('#driver-error', '');
+    setError('#odometer-error', '');
+    $('#odometer-warning').textContent = '';
+  }
+  updateFuelSourceFields();
+  updateReview();
+}
 function validate(show = true) {
   let valid = true;
-  const typed = $('#unit-search').value.trim();
-  const exact = units.find(u => u.number.toLowerCase() === typed.toLowerCase());
-  if (!selectedUnit || selectedUnit.id !== exact?.id) { if (show) setError('#unit-error', 'Selecciona una unidad válida de la lista.'); valid = false; }
-  if (!validateOdometer(show)) valid = false;
-  const typedDriver = $('#driver-search').value.trim();
-  const exactDriver = drivers.find(driver => driver.name.toLowerCase() === typedDriver.toLowerCase());
-  if (!selectedDriver || selectedDriver.id !== exactDriver?.id) { if (show) setError('#driver-error', 'Selecciona un chofer válido de la lista.'); valid = false; } else setError('#driver-error', '');
+  const corralArena = isCorralArenaLoad();
+  if (corralArena) {
+    if (!$('#corral-arena-code').value.trim()) { if (show) setError('#corral-arena-code-error', 'Indica el código de Corral Arena.'); valid = false; } else setError('#corral-arena-code-error', '');
+    if (!$('#corral-arena-responsible').value.trim()) { if (show) setError('#corral-arena-responsible-error', 'Indica el nombre de quien recibe el diésel.'); valid = false; } else setError('#corral-arena-responsible-error', '');
+  } else {
+    const typed = $('#unit-search').value.trim();
+    const exact = units.find(u => u.number.toLowerCase() === typed.toLowerCase());
+    if (!selectedUnit || selectedUnit.id !== exact?.id) { if (show) setError('#unit-error', 'Selecciona una unidad válida de la lista.'); valid = false; }
+    if (!validateOdometer(show)) valid = false;
+    const typedDriver = $('#driver-search').value.trim();
+    const exactDriver = drivers.find(driver => driver.name.toLowerCase() === typedDriver.toLowerCase());
+    if (!selectedDriver || selectedDriver.id !== exactDriver?.id) { if (show) setError('#driver-error', 'Selecciona un chofer válido de la lista.'); valid = false; } else setError('#driver-error', '');
+  }
   const gallons = Number($('#gallons').value);
   if (!gallons || gallons <= 0) { if (show) setError('#gallons-error', 'Indica galones mayores a cero.'); valid = false; }
   else if (gallons > 300) { if (show) setError('#gallons-error', 'Máximo permitido: 300 galones por carga.'); valid = false; }
   else setError('#gallons-error', '');
   const fuelSource = $('#fuel-source').value;
-  if (!['hobbs', 'orla', 'pilot'].includes(fuelSource)) { if (show) setError('#fuel-source-error', 'Selecciona dónde realizaste la carga.'); valid = false; }
+  if (!['hobbs', 'orla', 'pilot'].includes(fuelSource) || (corralArena && fuelSource === 'pilot')) { if (show) setError('#fuel-source-error', corralArena ? 'Para un bidón de Corral Arena selecciona Hobbs u Orla.' : 'Selecciona dónde realizaste la carga.'); valid = false; }
   else { setError('#fuel-source-error', ''); }
   const selectedTank = fuelSource === 'hobbs' ? 'Hobbs' : fuelSource === 'orla' ? 'Orla' : null;
   if (selectedTank && gallons > tankBalance(selectedTank)) { if (show) setError('#gallons-error', `${selectedTank} tiene disponibles ${number(tankBalance(selectedTank))} galones. Registra una compra o verifica la cantidad.`); valid = false; }
   const amountValue = $('#amount').value.trim(), amount = Number(amountValue);
   if ((!amountValue && fuelSource === 'pilot') || (amountValue && (!amount || amount <= 0))) { if (show) setError('#amount-error', fuelSource === 'pilot' ? 'En Pilot el importe total es obligatorio y debe ser mayor a cero.' : 'El importe debe ser mayor a cero o déjalo vacío para bomba C&C.'); valid = false; } else setError('#amount-error', '');
   if (fuelSource === 'pilot' && !$('#station').value.trim()) { if (show) setError('#station-error', 'Indica la ubicación de Pilot donde cargaste.'); valid = false; } else setError('#station-error', '');
-  const evidenceFiles = [$('#ticket-photo').files[0], $('#odometer-photo').files[0]];
-  if (evidenceFiles.some(file => !file)) { if (show) setError('#evidence-error', 'Debes adjuntar las dos evidencias.'); valid = false; }
+  const evidenceFiles = corralArena ? [$('#ticket-photo').files[0]] : [$('#ticket-photo').files[0], $('#odometer-photo').files[0]];
+  if (evidenceFiles.some(file => !file)) { if (show) setError('#evidence-error', corralArena ? 'Debes adjuntar la foto de la bomba o ticket.' : 'Debes adjuntar las dos evidencias.'); valid = false; }
   else if (evidenceFiles.some(file => file.size > 8 * 1024 * 1024)) { if (show) setError('#evidence-error', 'Cada foto debe pesar máximo 8 MB.'); valid = false; }
   else setError('#evidence-error', '');
   return valid;
 }
 function updateReview() {
-  const gallons = Number($('#gallons').value), amountValue = $('#amount').value.trim(), amount = amountValue ? Number(amountValue) : null, odo = odometerValue(), driverName = selectedDriver?.name || '', fuelSource = $('#fuel-source').value;
+  const corralArena = isCorralArenaLoad();
+  const gallons = Number($('#gallons').value), amountValue = $('#amount').value.trim(), amount = amountValue ? Number(amountValue) : null, odo = odometerValue(), driverName = corralArena ? $('#corral-arena-responsible').value.trim() : (selectedDriver?.name || ''), fuelSource = $('#fuel-source').value;
   const data = [
-    ['Unidad', selectedUnit ? `${selectedUnit.number} · ${unitDescription(selectedUnit)}` : '—'], ['Chofer', driverName || '—'],
-    ['Odómetro', odo ? `${number(odo)} mi${odometerCaution() ? ' ⚠' : ''}` : '—'], ['Galones', gallons ? `${number(gallons)} gal` : '—'],
+    [corralArena ? 'Destino' : 'Unidad', corralArena ? corralArenaDestination() : (selectedUnit ? `${selectedUnit.number} · ${unitDescription(selectedUnit)}` : '—')], [corralArena ? 'Recibe' : 'Chofer', driverName || '—'],
+    ...(corralArena ? [] : [['Odómetro', odo ? `${number(odo)} mi${odometerCaution() ? ' ⚠' : ''}` : '—']]), ['Galones', gallons ? `${number(gallons)} gal` : '—'],
     ['Origen', fuelSource ? `${fuelSourceLabel(fuelSource)}${fuelSource === 'pilot' && $('#station').value.trim() ? ` · ${$('#station').value.trim()}` : ''}` : '—'], ['Importe', amount ? money(amount) : 'Bomba C&C / no aplica'], ['Precio por galón', gallons && amount ? money(amount / gallons) : 'No aplica'],
-    ['Evidencias', $('#ticket-photo').files.length && $('#odometer-photo').files.length ? '2 de 2 adjuntas ✓' : `${$('#ticket-photo').files.length + $('#odometer-photo').files.length} de 2 adjuntas`]
+    ['Evidencias', corralArena ? ($('#ticket-photo').files.length ? 'Ticket / bomba adjunto ✓' : '0 de 1 adjunta') : ($('#ticket-photo').files.length && $('#odometer-photo').files.length ? '2 de 2 adjuntas ✓' : `${$('#ticket-photo').files.length + $('#odometer-photo').files.length} de 2 adjuntas`)]
   ];
   $('#review-list').innerHTML = data.map(([key, value]) => `<div><dt>${key}</dt><dd>${value}</dd></div>`).join('');
   const price = gallons && amount ? amount / gallons : 0;
@@ -809,7 +864,7 @@ function resetFuelForm() {
   $('#dialog-odometer-warning').hidden = true;
   $('#odometer-warning-confirm').checked = false;
   document.querySelectorAll('.form-card .upload-box').forEach(el => { el.classList.remove('has-file'); el.querySelector('.file-name').textContent = 'Toca aquí para tomar la foto'; });
-  document.querySelectorAll('.error').forEach(el => el.textContent = ''); updateFuelSourceFields(); updateReview();
+  document.querySelectorAll('.error').forEach(el => el.textContent = ''); updateRecordTypeFields(); updateReview();
 }
 
 $('#unit-search').addEventListener('input', () => {
@@ -828,10 +883,11 @@ document.addEventListener('click', e => {
     $('#personnel-unit-options').hidden = true;
   }
 });
-['gallons','amount','station','ticket-photo','odometer-photo'].forEach(id => $(`#${id}`).addEventListener('input', updateReview));
+['gallons','amount','station','comments','corral-arena-code','corral-arena-responsible','ticket-photo','odometer-photo'].forEach(id => $(`#${id}`).addEventListener('input', updateReview));
+$('#record-type').addEventListener('change', updateRecordTypeFields);
 $('#fuel-source').addEventListener('change', () => { updateFuelSourceFields(); updateReview(); });
 $('#odometer').addEventListener('input', () => { formatOdometerInput(); validateOdometer(Boolean(selectedUnit)); updateReview(); });
-const evidenceBoxes = { 'ticket-photo': '#ticket-box', 'odometer-photo': '#odometer-box' };
+const evidenceBoxes = { 'ticket-photo': '#ticket-box', 'odometer-photo': '#odometer-evidence-field' };
 Object.entries(evidenceBoxes).forEach(([inputId, boxSelector]) => $(`#${inputId}`).addEventListener('change', e => { const box = $(boxSelector); const name = e.target.files[0]?.name; box.classList.toggle('has-file', Boolean(name)); box.querySelector('.file-name').textContent = name || 'Tomar o seleccionar foto'; updateReview(); }));
 $('#purchase-invoice-photo').addEventListener('change', (event) => {
   const file = event.target.files[0];
@@ -920,9 +976,16 @@ $('#fuel-form').addEventListener('submit', e => {
   e.preventDefault(); if (!validate()) { showToast('Revisa los campos marcados antes de continuar.'); return; }
   const amountValue = $('#amount').value.trim();
   const caution = odometerCaution();
+  const corralArena = isCorralArenaLoad();
   const fuelSource = $('#fuel-source').value;
   const sourceDescription = fuelSource === 'pilot' ? `${fuelSourceLabel(fuelSource)} · ${$('#station').value.trim()}` : fuelSourceLabel(fuelSource);
-  const values = [['Unidad', `${selectedUnit.number} · ${unitDescription(selectedUnit)}`], ['Chofer', selectedDriver.name], ['Odómetro', `${number(odometerValue())} mi`], ['Galones', `${number($('#gallons').value)} gal`], ['Origen', sourceDescription], ['Importe', amountValue ? money(amountValue) : 'Bomba C&C / no aplica']];
+  const values = [
+    [corralArena ? 'Destino' : 'Unidad', corralArena ? corralArenaDestination() : `${selectedUnit.number} · ${unitDescription(selectedUnit)}`],
+    [corralArena ? 'Recibe' : 'Chofer', corralArena ? $('#corral-arena-responsible').value.trim() : selectedDriver.name],
+    ...(corralArena ? [] : [['Odómetro', `${number(odometerValue())} mi`]]),
+    ['Galones', `${number($('#gallons').value)} gal`], ['Origen', sourceDescription], ['Importe', amountValue ? money(amountValue) : 'Bomba C&C / no aplica']
+  ];
+  if ($('#comments').value.trim()) values.push(['Comentarios', $('#comments').value.trim()]);
   if (caution) values.splice(3, 0, ['Alerta', `Revisar: +${number(caution.difference)} mi vs. referencia`]);
   $('#dialog-summary').innerHTML = values.map(([k,v]) => `<p><span>${k}</span><strong>${esc(v)}</strong></p>`).join('');
   $('#dialog-odometer-warning').hidden = !caution;
@@ -941,11 +1004,17 @@ $('#confirm-button').addEventListener('click', async e => {
   let saved;
   try {
     showToast('Subiendo evidencias de forma segura...');
-    const [ticketEvidence, odometerEvidence] = await Promise.all([
-      uploadEvidence($('#ticket-photo').files[0], 'ticket'),
-      uploadEvidence($('#odometer-photo').files[0], 'odometer')
-    ]);
-    const record = { id: crypto.randomUUID(), folio: `DC-${now.getFullYear()}-${String(records.length + 1).padStart(4,'0')}`, createdAt: now.toISOString(), unitId: selectedUnit.id, unitNumber: selectedUnit.number, plates: selectedUnit.plates, driverId: selectedDriver.id, driverName: selectedDriver.name, odometer: odometerValue(), gallons: Number($('#gallons').value), amount: amountValue ? Number(amountValue) : null, fuelSource: $('#fuel-source').value, station: $('#station').value.trim(), ticketFile: $('#ticket-photo').files[0].name, odometerFile: $('#odometer-photo').files[0].name, ticketUrl: ticketEvidence.url, odometerUrl: odometerEvidence.url };
+    const corralArena = isCorralArenaLoad();
+    const ticketEvidence = await uploadEvidence($('#ticket-photo').files[0], 'ticket');
+    const odometerEvidence = corralArena ? null : await uploadEvidence($('#odometer-photo').files[0], 'odometer');
+    const record = {
+      id: crypto.randomUUID(), folio: `DC-${now.getFullYear()}-${String(records.length + 1).padStart(4,'0')}`, createdAt: now.toISOString(),
+      recordType: corralArena ? 'corral_arena' : 'vehicle', corralArenaCode: corralArena ? $('#corral-arena-code').value.trim() : '', comments: $('#comments').value.trim(),
+      unitId: corralArena ? null : selectedUnit.id, unitNumber: corralArena ? 'BIDÓN CORRAL ARENA' : selectedUnit.number, plates: corralArena ? '' : selectedUnit.plates,
+      driverId: corralArena ? null : selectedDriver.id, driverName: corralArena ? $('#corral-arena-responsible').value.trim() : selectedDriver.name,
+      odometer: corralArena ? null : odometerValue(), gallons: Number($('#gallons').value), amount: amountValue ? Number(amountValue) : null,
+      fuelSource: $('#fuel-source').value, station: $('#station').value.trim(), ticketFile: $('#ticket-photo').files[0].name, odometerFile: odometerEvidence ? $('#odometer-photo').files[0].name : '', ticketUrl: ticketEvidence.url, odometerUrl: odometerEvidence?.url || ''
+    };
     const response = await fetch('/api/records', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(record) });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'No fue posible guardar la carga.');
@@ -972,8 +1041,8 @@ $('#confirm-button').addEventListener('click', async e => {
   location.hash = '#registro';
 });
 function exportRows(recordsForExport) {
-  const headings = ['Folio', 'Fecha', 'Unidad', 'Chofer', 'Odómetro (millas)', 'Galones', 'Importe (MXN)', 'Estación', 'Evidencia bomba', 'Evidencia odómetro', 'Alerta de odómetro'];
-  const rows = recordsForExport.map((record) => [record.folio, new Date(record.createdAt).toLocaleString('es-MX'), record.unitNumber, record.driverName || '', record.odometer, record.gallons, record.amount ?? '', record.station, record.ticketUrl ? 'Bomba (clic aquí)' : '', record.odometerUrl ? 'Odómetro (clic aquí)' : '', odometerExportAlert(record)]);
+  const headings = ['Folio', 'Fecha', 'Unidad / destino', 'Chofer / responsable', 'Odómetro (millas)', 'Galones', 'Importe (MXN)', 'Estación', 'Evidencia bomba', 'Evidencia odómetro', 'Alerta de odómetro', 'Comentarios'];
+  const rows = recordsForExport.map((record) => [record.folio, new Date(record.createdAt).toLocaleString('es-MX'), record.recordType === 'corral_arena' ? `Bidón Corral Arena · Código: ${record.corralArenaCode || 'No indicado'}` : record.unitNumber, record.driverName || '', record.recordType === 'corral_arena' ? '' : record.odometer, record.gallons, record.amount ?? '', record.station, record.ticketUrl ? 'Bomba (clic aquí)' : '', record.odometerUrl ? 'Odómetro (clic aquí)' : '', odometerExportAlert(record), record.comments || '']);
   return [headings, ...rows];
 }
 function odometerExportAlert(record) {
@@ -1052,7 +1121,7 @@ function exportExcelFile(recordsForExport) {
       return spreadsheetCell(value, cellReference, styleIndex, numeric);
     }).join('')}</row>`;
   }).join('');
-  const columnWidths = [18, 23, 16, 26, 20, 13, 17, 22, 18, 20, 48].map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join('');
+  const columnWidths = [18, 23, 30, 26, 20, 13, 17, 22, 18, 20, 48, 52].map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join('');
   const hyperlinksXml = hyperlinks.length ? `<hyperlinks>${hyperlinks.map((link, index) => `<hyperlink ref="${link.cellReference}" r:id="rId${index + 1}"/>`).join('')}</hyperlinks>` : '';
   const hyperlinkRelationships = hyperlinks.length ? `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${hyperlinks.map((link, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${xmlEscape(link.url)}" TargetMode="External"/>`).join('')}</Relationships>` : null;
   const files = [
@@ -1061,7 +1130,7 @@ function exportExcelFile(recordsForExport) {
     ['xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Cargas de diesel" sheetId="1" r:id="rId1"/></sheets></workbook>'],
     ['xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'],
     ['xl/styles.xml', '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><u/><color rgb="FF0563C1"/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFF2CC"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="4" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs></styleSheet>'],
-    ['xl/worksheets/sheet1.xml', `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${columnWidths}</cols><sheetData>${sheetRows}</sheetData><autoFilter ref="A1:K${rows.length}"/>${hyperlinksXml}</worksheet>`]
+    ['xl/worksheets/sheet1.xml', `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${columnWidths}</cols><sheetData>${sheetRows}</sheetData><autoFilter ref="A1:L${rows.length}"/>${hyperlinksXml}</worksheet>`]
   ];
   if (hyperlinkRelationships) files.push(['xl/worksheets/_rels/sheet1.xml.rels', hyperlinkRelationships]);
   downloadFile(xlsxZip(files), `cargas-diesel-${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -1256,4 +1325,4 @@ $('#logout-button').addEventListener('click', async () => {
   showToast('Sesión cerrada.');
 });
 
-setAdminInterface(false); setDefaultReconciliationRange(); resetPersonnelForm(); renderUnitCatalog(); renderReconciliationUnitOptions(); renderDriverAssignmentOptions(); renderRecords(); renderReconciliation(); renderDriverAssignmentLog(); renderFuelInventory(); renderFuelPurchases(); renderFuelInventoryMovements(); renderPersonnelControl(); renderPersonnelDraft(); updateFuelSourceFields(); updateReview(); synchronizeWithDatabase();
+setAdminInterface(false); setDefaultReconciliationRange(); resetPersonnelForm(); renderUnitCatalog(); renderReconciliationUnitOptions(); renderDriverAssignmentOptions(); renderRecords(); renderReconciliation(); renderDriverAssignmentLog(); renderFuelInventory(); renderFuelPurchases(); renderFuelInventoryMovements(); renderPersonnelControl(); renderPersonnelDraft(); updateRecordTypeFields(); updateReview(); synchronizeWithDatabase();

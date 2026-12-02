@@ -65,6 +65,13 @@ h2 { color: #172a63; }
 label { color: #1c2d60; }
 input { border-color: #cbd4e7; border-radius: 10px; }
 input:focus { border-color: #dc2638; box-shadow: 0 0 0 4px rgba(220, 38, 56, .12); }
+.form-card textarea { width: 100%; min-height: 82px; padding: 11px 12px; border: 1px solid #cbd4e7; border-radius: 10px; background: #fff; color: var(--ink); font: inherit; resize: vertical; }
+.form-card textarea:focus { outline: none; border-color: #dc2638; box-shadow: 0 0 0 4px rgba(220, 38, 56, .12); }
+.load-type-selector { margin: 0 0 28px; padding: 15px; border: 1px solid #d7def0; border-radius: 11px; background: #f7f9ff; }
+.load-type-selector label { margin-bottom: 6px; }
+.load-type-selector select { width: 100%; padding: 11px 12px; border: 1px solid #cbd4e7; border-radius: 10px; background: #fff; color: var(--ink); font: inherit; }
+.load-type-selector select:focus { outline: none; border-color: #dc2638; box-shadow: 0 0 0 4px rgba(220, 38, 56, .12); }
+.corral-arena-fields { padding: 17px; border: 1px solid #d7def0; border-radius: 12px; background: #f7f9ff; }
 .suggestions { border-color: #cbd4e7; box-shadow: 0 12px 28px rgba(16, 29, 82, .16); }
 .suggestion:hover { background: #f4f6ff; }
 .suggestions .suggestion { min-height: 62px; padding: 13px 15px; }
