@@ -429,8 +429,8 @@
           <label>Nombre completo
             <input id="new-user-name" maxlength="120" placeholder="Ej. María González" required />
           </label>
-          <label>Correo
-            <input id="new-user-email" type="email" maxlength="160" placeholder="correo@empresa.com" required />
+          <label>Usuario
+            <input id="new-user-username" maxlength="40" autocomplete="username" placeholder="Ej. maria.gonzalez" required />
           </label>
           <label>Contraseña temporal
             <input id="new-user-password" type="password" minlength="8" placeholder="Mínimo 8 caracteres" required />
@@ -494,7 +494,7 @@
       <div class="login-dialog-heading"><span class="login-lock" aria-hidden="true">⌁</span><div><p class="eyebrow">Acceso privado</p><h2>C&amp;C Diesel App</h2></div></div>
       <p class="muted">Inicia sesión para acceder al control operativo de diésel.</p>
       <form id="login-form" class="login-form">
-        <div><label for="login-email">Correo</label><input id="login-email" type="email" autocomplete="username" required /></div>
+        <div><label for="login-username">Usuario</label><input id="login-username" autocomplete="username" placeholder="Escribe tu usuario" required /></div>
         <div><label for="login-password">Contraseña</label><input id="login-password" type="password" autocomplete="current-password" required /></div>
         <p id="login-error" class="error" role="alert"></p>
         <button id="login-submit" class="primary-button" type="submit">Iniciar sesión</button>

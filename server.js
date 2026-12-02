@@ -258,6 +258,7 @@ async function initializeDatabase() {
     CREATE TABLE IF NOT EXISTS app_users (
       id UUID PRIMARY KEY,
       email TEXT NOT NULL UNIQUE,
+      username TEXT UNIQUE,
       full_name TEXT NOT NULL,
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('admin', 'driver', 'corral_arena', 'dispatcher', 'supervisor', 'inventory', 'reconciliation')),
@@ -268,12 +269,17 @@ async function initializeDatabase() {
     );
     ALTER TABLE admin_sessions ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'admin';
     ALTER TABLE admin_sessions ADD COLUMN IF NOT EXISTS email TEXT;
+    ALTER TABLE app_users ADD COLUMN IF NOT EXISTS username TEXT;
     ALTER TABLE driver_assignment_log ADD COLUMN IF NOT EXISTS actor_email TEXT;`);
   await pool.query('ALTER TABLE personnel_control_reports ADD COLUMN IF NOT EXISTS batch_id TEXT');
   await pool.query('ALTER TABLE personnel_control_reports DROP CONSTRAINT IF EXISTS personnel_control_reports_movement_type_check');
   await pool.query("ALTER TABLE personnel_control_reports ADD CONSTRAINT personnel_control_reports_movement_type_check CHECK (movement_type IN ('onboarding', 'offboarding', 'temporary_assignment', 'permanent_assignment', 'time_off', 'unreported_change', 'weekly_review'))");
   await pool.query('CREATE INDEX IF NOT EXISTS personnel_control_reports_batch_idx ON personnel_control_reports (batch_id, report_id)');
   await pool.query('CREATE INDEX IF NOT EXISTS app_users_role_active_idx ON app_users (role, active)');
+  await pool.query(`UPDATE app_users
+    SET username = LOWER(REGEXP_REPLACE(SPLIT_PART(email, '@', 1), '[^a-z0-9]+', '.', 'g'))
+    WHERE username IS NULL OR BTRIM(username) = ''`);
+  await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS app_users_username_unique_idx ON app_users (LOWER(username))');
   for (const unit of loadSeedUnits()) await pool.query('INSERT INTO units (id, number, identifier, description) VALUES ($1, $2, $3, $4) ON CONFLICT (number) DO NOTHING', [unit.id, unit.number, unit.identifier, unit.description]);
   await pool.query("INSERT INTO fuel_tanks (location, balance_gallons) VALUES ('Hobbs', 0), ('Orla', 0) ON CONFLICT (location) DO NOTHING");
   await pool.query(`INSERT INTO motive_odometer_readings (unit_id, odometer, odometer_unit, observed_at)
@@ -324,6 +330,8 @@ function parseCookies(request) { return Object.fromEntries((request.headers.cook
 function sessionHash(token) { return crypto.createHash('sha256').update(token).digest('hex'); }
 function secureEquals(left, right) { const leftBuffer = Buffer.from(left || ''), rightBuffer = Buffer.from(right || ''); return leftBuffer.length === rightBuffer.length && crypto.timingSafeEqual(leftBuffer, rightBuffer); }
 function normalizeEmail(value) { return cleanText(value, 160).toLowerCase(); }
+function normalizeUsername(value) { return cleanText(value, 60).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9._-]+/g, '.').replace(/^[._-]+|[._-]+$/g, '').slice(0, 40); }
+function internalUserEmail(username) { return `${username}@users.cc-diesel.local`; }
 function validRole(value) { return appRoles.includes(value); }
 function hasPermission(session, permission) { return Boolean(session && ((rolePermissions[session.role] || []).includes('*') || (rolePermissions[session.role] || []).includes(permission))); }
 function passwordHash(password) {
@@ -337,18 +345,20 @@ function passwordMatches(password, stored) {
   return secureEquals(crypto.scryptSync(password, salt, 64).toString('base64url'), expected);
 }
 async function ensureEnvironmentAdminUser() {
-  const email = normalizeEmail(process.env.ADMIN_EMAIL || '');
+  const configuredEmail = normalizeEmail(process.env.ADMIN_EMAIL || '');
+  const username = normalizeUsername(process.env.ADMIN_USERNAME || configuredEmail.split('@')[0] || 'admin');
+  const email = configuredEmail || internalUserEmail(username);
   const password = process.env.ADMIN_PASSWORD || '';
-  if (!email || !password) return;
+  if (!username || !password) return;
   const existing = await pool.query('SELECT id FROM app_users WHERE LOWER(email) = $1', [email]);
-  if (!existing.rowCount) await pool.query(`INSERT INTO app_users (id, email, full_name, password_hash, role, active)
-    VALUES ($1, $2, 'Administradora C&C', $3, 'admin', TRUE)`, [crypto.randomUUID(), email, passwordHash(password)]);
-  else await pool.query("UPDATE app_users SET role = 'admin', active = TRUE, updated_at = NOW() WHERE LOWER(email) = $1", [email]);
+  if (!existing.rowCount) await pool.query(`INSERT INTO app_users (id, email, username, full_name, password_hash, role, active)
+    VALUES ($1, $2, $3, 'Administradora C&C', $4, 'admin', TRUE)`, [crypto.randomUUID(), email, username, passwordHash(password)]);
+  else await pool.query("UPDATE app_users SET username = $1, role = 'admin', active = TRUE, updated_at = NOW() WHERE LOWER(email) = $2", [username, email]);
 }
 async function getSession(request) {
   const token = parseCookies(request).admin_session;
   if (!token || !pool) return null;
-  const result = await pool.query(`SELECT u.id AS "userId", u.email, u.full_name AS "fullName", u.role, u.linked_driver_id AS "linkedDriverId"
+  const result = await pool.query(`SELECT u.id AS "userId", u.email, u.username, u.full_name AS "fullName", u.role, u.linked_driver_id AS "linkedDriverId"
     FROM admin_sessions s JOIN app_users u ON LOWER(u.email) = LOWER(s.email)
     WHERE s.token_hash = $1 AND s.expires_at > NOW() AND u.active = TRUE`, [sessionHash(token)]);
   return result.rows[0] || null;
@@ -650,20 +660,20 @@ async function handleApi(request, response, url) {
   if (!databaseReady) { databaseUnavailable(response); return true; }
   if (url.pathname === '/api/auth/status' && request.method === 'GET') {
     const session = await getSession(request);
-    sendJson(response, 200, { authenticated: Boolean(session), role: session?.role || null, fullName: session?.fullName || null });
+    sendJson(response, 200, { authenticated: Boolean(session), role: session?.role || null, fullName: session?.fullName || null, username: session?.username || null });
     return true;
   }
   if (url.pathname === '/api/auth/login' && request.method === 'POST') {
-    const body = await readJson(request), email = normalizeEmail(body.email), password = typeof body.password === 'string' ? body.password : '';
-    const userResult = await pool.query('SELECT id, email, full_name AS "fullName", password_hash AS "passwordHash", role, linked_driver_id AS "linkedDriverId" FROM app_users WHERE LOWER(email) = $1 AND active = TRUE', [email]);
+    const body = await readJson(request), username = normalizeUsername(body.username), password = typeof body.password === 'string' ? body.password : '';
+    const userResult = await pool.query('SELECT id, email, username, full_name AS "fullName", password_hash AS "passwordHash", role, linked_driver_id AS "linkedDriverId" FROM app_users WHERE LOWER(username) = $1 AND active = TRUE', [username]);
     const user = userResult.rows[0];
-    if (!user || !passwordMatches(password, user.passwordHash)) { sendJson(response, 401, { error: 'Correo o contraseña incorrectos.' }); return true; }
+    if (!user || !passwordMatches(password, user.passwordHash)) { sendJson(response, 401, { error: 'Usuario o contraseña incorrectos.' }); return true; }
     const role = user.role;
     const token = crypto.randomBytes(32).toString('base64url');
     await pool.query('DELETE FROM admin_sessions WHERE expires_at < NOW()');
-    await pool.query('INSERT INTO admin_sessions (token_hash, role, email, expires_at) VALUES ($1, $2, $3, NOW() + INTERVAL \'12 hours\')', [sessionHash(token), role, email]);
+    await pool.query('INSERT INTO admin_sessions (token_hash, role, email, expires_at) VALUES ($1, $2, $3, NOW() + INTERVAL \'12 hours\')', [sessionHash(token), role, user.email]);
     response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Set-Cookie': `admin_session=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=43200` });
-    response.end(JSON.stringify({ authenticated: true, role, fullName: user.fullName })); return true;
+    response.end(JSON.stringify({ authenticated: true, role, fullName: user.fullName, username: user.username })); return true;
   }
   if (url.pathname === '/api/auth/logout' && request.method === 'POST') {
     const token = parseCookies(request).admin_session;
@@ -674,7 +684,7 @@ async function handleApi(request, response, url) {
   if (url.pathname === '/api/users' && request.method === 'GET') {
     const session = await getSession(request);
     if (!requirePermission(session, response, 'users.manage')) return true;
-    const users = await pool.query(`SELECT u.id, u.email, u.full_name AS "fullName", u.role, u.linked_driver_id AS "linkedDriverId", d.name AS "linkedDriverName", u.active, u.created_at AS "createdAt"
+    const users = await pool.query(`SELECT u.id, u.username, u.full_name AS "fullName", u.role, u.linked_driver_id AS "linkedDriverId", d.name AS "linkedDriverName", u.active, u.created_at AS "createdAt"
       FROM app_users u LEFT JOIN drivers d ON d.id = u.linked_driver_id ORDER BY u.active DESC, u.full_name ASC`);
     sendJson(response, 200, users.rows); return true;
   }
@@ -682,19 +692,19 @@ async function handleApi(request, response, url) {
     const session = await getSession(request);
     if (!requirePermission(session, response, 'users.manage')) return true;
     const body = await readJson(request);
-    const email = normalizeEmail(body.email), fullName = cleanText(body.fullName, 120), password = typeof body.password === 'string' ? body.password : '';
+    const username = normalizeUsername(body.username), fullName = cleanText(body.fullName, 120), password = typeof body.password === 'string' ? body.password : '';
     const role = cleanText(body.role, 30), linkedDriverId = cleanText(body.linkedDriverId, 100) || null;
-    if (!email || !email.includes('@') || !fullName || !validRole(role) || password.length < 8) { sendJson(response, 400, { error: 'Indica nombre, correo, rol y una contraseña de al menos 8 caracteres.' }); return true; }
+    if (username.length < 3 || !fullName || !validRole(role) || password.length < 8) { sendJson(response, 400, { error: 'Indica nombre, un usuario de al menos 3 caracteres, rol y una contraseña de al menos 8 caracteres.' }); return true; }
     if (role === 'driver' && !linkedDriverId) { sendJson(response, 400, { error: 'Relaciona el usuario chofer con su registro de Motive.' }); return true; }
     if (linkedDriverId) {
       const driver = await pool.query('SELECT id FROM drivers WHERE id = $1 AND active = TRUE', [linkedDriverId]);
       if (!driver.rowCount) { sendJson(response, 400, { error: 'El chofer relacionado no existe o está inactivo.' }); return true; }
     }
     try {
-      const created = await pool.query(`INSERT INTO app_users (id, email, full_name, password_hash, role, linked_driver_id)
-        VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, email, full_name AS "fullName", role, linked_driver_id AS "linkedDriverId", active`, [crypto.randomUUID(), email, fullName, passwordHash(password), role, linkedDriverId]);
+      const created = await pool.query(`INSERT INTO app_users (id, email, username, full_name, password_hash, role, linked_driver_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, username, full_name AS "fullName", role, linked_driver_id AS "linkedDriverId", active`, [crypto.randomUUID(), internalUserEmail(username), username, fullName, passwordHash(password), role, linkedDriverId]);
       sendJson(response, 201, created.rows[0]);
-    } catch (error) { if (error.code === '23505') sendJson(response, 409, { error: 'Ya existe un usuario con ese correo.' }); else throw error; }
+    } catch (error) { if (error.code === '23505') sendJson(response, 409, { error: 'Ese usuario ya existe.' }); else throw error; }
     return true;
   }
   const userMatch = url.pathname.match(/^\/api\/users\/([^/]+)$/);
@@ -712,7 +722,7 @@ async function handleApi(request, response, url) {
     if (session.userId === userId && (role !== 'admin' || active === false)) { sendJson(response, 400, { error: 'No puedes quitar ni desactivar tu propio acceso de administradora.' }); return true; }
     const result = await pool.query(`UPDATE app_users SET full_name = $1, role = $2, linked_driver_id = $3, active = COALESCE($4, active),
       password_hash = CASE WHEN $5 <> '' THEN $6 ELSE password_hash END, updated_at = NOW()
-      WHERE id = $7 RETURNING id, email, full_name AS "fullName", role, linked_driver_id AS "linkedDriverId", active`, [fullName, role, linkedDriverId, active, password, password ? passwordHash(password) : '', userId]);
+      WHERE id = $7 RETURNING id, username, full_name AS "fullName", role, linked_driver_id AS "linkedDriverId", active`, [fullName, role, linkedDriverId, active, password, password ? passwordHash(password) : '', userId]);
     if (!result.rowCount) { sendJson(response, 404, { error: 'No se encontró el usuario.' }); return true; }
     if (active === false) await pool.query('DELETE FROM admin_sessions WHERE LOWER(email) = LOWER((SELECT email FROM app_users WHERE id = $1))', [userId]);
     sendJson(response, 200, result.rows[0]); return true;

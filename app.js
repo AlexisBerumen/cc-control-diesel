@@ -143,7 +143,7 @@ function renderUserDriverOptions() {
 function renderUsers() {
   const body = $('#users-body');
   if (!body) return;
-  body.innerHTML = appUsers.length ? appUsers.map((user) => `<tr><td><strong>${esc(user.fullName)}</strong><br><small>${esc(user.email)}</small></td><td>${esc(roleLabel(user.role))}</td><td>${esc(user.linkedDriverName || 'No aplica')}</td><td><span class="status">${user.active ? 'Activo' : 'Inactivo'}</span></td><td>${user.role === 'admin' && user.active ? 'Protegido' : `<button class="secondary-button" type="button" data-toggle-user="${esc(user.id)}">${user.active ? 'Desactivar' : 'Activar'}</button>`}</td></tr>`).join('') : '<tr class="empty"><td colspan="5">Aún no hay usuarios.</td></tr>';
+  body.innerHTML = appUsers.length ? appUsers.map((user) => `<tr><td><strong>${esc(user.fullName)}</strong><br><small>Usuario: ${esc(user.username || 'Sin asignar')}</small></td><td>${esc(roleLabel(user.role))}</td><td>${esc(user.linkedDriverName || 'No aplica')}</td><td><span class="status">${user.active ? 'Activo' : 'Inactivo'}</span></td><td>${user.role === 'admin' && user.active ? 'Protegido' : `<button class="secondary-button" type="button" data-toggle-user="${esc(user.id)}">${user.active ? 'Desactivar' : 'Activar'}</button>`}</td></tr>`).join('') : '<tr class="empty"><td colspan="5">Aún no hay usuarios.</td></tr>';
 }
 async function loadUsers() {
   const response = await fetch('/api/users');
@@ -1241,7 +1241,7 @@ $('#user-form').addEventListener('submit', async (event) => {
   const error = $('#user-form-error');
   error.textContent = '';
   const payload = {
-    fullName: $('#new-user-name').value.trim(), email: $('#new-user-email').value.trim(), password: $('#new-user-password').value,
+    fullName: $('#new-user-name').value.trim(), username: $('#new-user-username').value.trim(), password: $('#new-user-password').value,
     role: $('#new-user-role').value, linkedDriverId: $('#new-user-driver').value || null
   };
   const button = event.currentTarget.querySelector('button[type="submit"]');
@@ -1334,7 +1334,7 @@ function setAdminInterface(authenticated, role = null) {
 function openLoginDialog() {
   $('#login-error').textContent = '';
   if (!$('#login-dialog').open) $('#login-dialog').showModal();
-  $('#login-email').focus();
+  $('#login-username').focus();
 }
 async function updateSession() {
   try {
@@ -1395,7 +1395,7 @@ $('#records-link').addEventListener('click', (event) => {
   event.preventDefault();
   $('#login-error').textContent = '';
   $('#login-dialog').showModal();
-  $('#login-email').focus();
+  $('#login-username').focus();
 });
 $('#login-button').addEventListener('click', () => {
   openLoginDialog();
@@ -1407,7 +1407,7 @@ $('#login-form').addEventListener('submit', async (event) => {
   button.disabled = true;
   $('#login-error').textContent = '';
   try {
-    const response = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: $('#login-email').value, password: $('#login-password').value }) });
+    const response = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: $('#login-username').value, password: $('#login-password').value }) });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'No fue posible iniciar sesión.');
     $('#login-dialog').close();
