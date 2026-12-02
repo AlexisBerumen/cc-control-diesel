@@ -17,6 +17,16 @@ const maxRecordsPageSize = 100;
 const maxRecordsExport = 10_000;
 const businessTimeZone = process.env.BUSINESS_TIME_ZONE || 'America/Mexico_City';
 let motiveSyncPromise = null;
+const appRoles = ['admin', 'driver', 'corral_arena', 'dispatcher', 'supervisor', 'inventory', 'reconciliation'];
+const rolePermissions = {
+  admin: ['*'],
+  driver: ['fuel.create.vehicle', 'records.read.own', 'evidence.upload'],
+  corral_arena: ['fuel.create.corral_arena', 'records.read.own', 'evidence.upload'],
+  dispatcher: ['units.read', 'drivers.read', 'assignments.read', 'assignments.write'],
+  supervisor: ['units.read', 'drivers.read', 'personnel.read.own', 'personnel.create'],
+  inventory: ['inventory.read', 'purchases.read', 'purchases.create', 'inventory.movements.read', 'evidence.upload'],
+  reconciliation: ['records.read.all', 'reconciliation.read']
+};
 // Motive's authorization screen accepts the specific scope enabled for the app.
 // It reads locations/users and can update only the permanent driver of a vehicle.
 const motiveScope = 'locations.vehicle_locations_list users.read vehicles.manage';
@@ -213,6 +223,7 @@ async function initializeDatabase() {
     ALTER TABLE fuel_records ADD CONSTRAINT fuel_records_record_type_check CHECK (record_type IN ('vehicle', 'corral_arena'));
     ALTER TABLE fuel_records ADD COLUMN IF NOT EXISTS corral_arena_code TEXT;
     ALTER TABLE fuel_records ADD COLUMN IF NOT EXISTS comments TEXT;
+    ALTER TABLE fuel_records ADD COLUMN IF NOT EXISTS recorded_by_email TEXT;
     ALTER TABLE fuel_records ALTER COLUMN unit_id DROP NOT NULL;
     ALTER TABLE fuel_records ALTER COLUMN odometer DROP NOT NULL;
     ALTER TABLE fuel_records ALTER COLUMN odometer_file DROP NOT NULL;
@@ -225,6 +236,7 @@ async function initializeDatabase() {
     ALTER TABLE fuel_records ADD CONSTRAINT fuel_records_gallons_check CHECK (gallons > 0 AND gallons <= 300);
     CREATE INDEX IF NOT EXISTS fuel_records_created_at_idx ON fuel_records (created_at DESC, record_id DESC);
     CREATE INDEX IF NOT EXISTS fuel_records_unit_odometer_idx ON fuel_records (unit_id, odometer DESC);
+    CREATE INDEX IF NOT EXISTS fuel_records_recorded_by_email_idx ON fuel_records (recorded_by_email, created_at DESC);
     CREATE INDEX IF NOT EXISTS fuel_purchases_created_at_idx ON fuel_purchases (created_at DESC, purchase_id DESC);
     CREATE INDEX IF NOT EXISTS fuel_inventory_movements_tank_created_at_idx ON fuel_inventory_movements (tank_location, created_at DESC, movement_id DESC);
     CREATE INDEX IF NOT EXISTS fuel_inventory_adjustments_created_at_idx ON fuel_inventory_adjustments (created_at DESC, adjustment_id DESC);
@@ -243,6 +255,17 @@ async function initializeDatabase() {
     CREATE TABLE IF NOT EXISTS admin_sessions (
       token_hash TEXT PRIMARY KEY, role TEXT NOT NULL DEFAULT 'admin', email TEXT, expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    CREATE TABLE IF NOT EXISTS app_users (
+      id UUID PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      full_name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('admin', 'driver', 'corral_arena', 'dispatcher', 'supervisor', 'inventory', 'reconciliation')),
+      linked_driver_id TEXT REFERENCES drivers(id),
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
     ALTER TABLE admin_sessions ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'admin';
     ALTER TABLE admin_sessions ADD COLUMN IF NOT EXISTS email TEXT;
     ALTER TABLE driver_assignment_log ADD COLUMN IF NOT EXISTS actor_email TEXT;`);
@@ -250,12 +273,14 @@ async function initializeDatabase() {
   await pool.query('ALTER TABLE personnel_control_reports DROP CONSTRAINT IF EXISTS personnel_control_reports_movement_type_check');
   await pool.query("ALTER TABLE personnel_control_reports ADD CONSTRAINT personnel_control_reports_movement_type_check CHECK (movement_type IN ('onboarding', 'offboarding', 'temporary_assignment', 'permanent_assignment', 'time_off', 'unreported_change', 'weekly_review'))");
   await pool.query('CREATE INDEX IF NOT EXISTS personnel_control_reports_batch_idx ON personnel_control_reports (batch_id, report_id)');
+  await pool.query('CREATE INDEX IF NOT EXISTS app_users_role_active_idx ON app_users (role, active)');
   for (const unit of loadSeedUnits()) await pool.query('INSERT INTO units (id, number, identifier, description) VALUES ($1, $2, $3, $4) ON CONFLICT (number) DO NOTHING', [unit.id, unit.number, unit.identifier, unit.description]);
   await pool.query("INSERT INTO fuel_tanks (location, balance_gallons) VALUES ('Hobbs', 0), ('Orla', 0) ON CONFLICT (location) DO NOTHING");
   await pool.query(`INSERT INTO motive_odometer_readings (unit_id, odometer, odometer_unit, observed_at)
     SELECT id, motive_odometer, COALESCE(motive_odometer_unit, 'mi'), COALESCE(motive_odometer_updated_at, NOW())
     FROM units WHERE motive_odometer IS NOT NULL AND motive_odometer > 0
     ON CONFLICT (unit_id, observed_at) DO NOTHING`);
+  await ensureEnvironmentAdminUser();
   databaseReady = true;
   console.log('PostgreSQL conectado y catálogo de unidades preparado.');
 }
@@ -298,10 +323,34 @@ function reconciliationDateFilter(url) {
 function parseCookies(request) { return Object.fromEntries((request.headers.cookie || '').split(';').map((part) => { const index = part.indexOf('='); return index < 0 ? [] : [part.slice(0, index).trim(), decodeURIComponent(part.slice(index + 1))]; }).filter((part) => part.length)); }
 function sessionHash(token) { return crypto.createHash('sha256').update(token).digest('hex'); }
 function secureEquals(left, right) { const leftBuffer = Buffer.from(left || ''), rightBuffer = Buffer.from(right || ''); return leftBuffer.length === rightBuffer.length && crypto.timingSafeEqual(leftBuffer, rightBuffer); }
+function normalizeEmail(value) { return cleanText(value, 160).toLowerCase(); }
+function validRole(value) { return appRoles.includes(value); }
+function hasPermission(session, permission) { return Boolean(session && ((rolePermissions[session.role] || []).includes('*') || (rolePermissions[session.role] || []).includes(permission))); }
+function passwordHash(password) {
+  const salt = crypto.randomBytes(16).toString('base64url');
+  const hash = crypto.scryptSync(password, salt, 64).toString('base64url');
+  return `scrypt$${salt}$${hash}`;
+}
+function passwordMatches(password, stored) {
+  const [algorithm, salt, expected] = String(stored || '').split('$');
+  if (algorithm !== 'scrypt' || !salt || !expected) return false;
+  return secureEquals(crypto.scryptSync(password, salt, 64).toString('base64url'), expected);
+}
+async function ensureEnvironmentAdminUser() {
+  const email = normalizeEmail(process.env.ADMIN_EMAIL || '');
+  const password = process.env.ADMIN_PASSWORD || '';
+  if (!email || !password) return;
+  const existing = await pool.query('SELECT id FROM app_users WHERE LOWER(email) = $1', [email]);
+  if (!existing.rowCount) await pool.query(`INSERT INTO app_users (id, email, full_name, password_hash, role, active)
+    VALUES ($1, $2, 'Administradora C&C', $3, 'admin', TRUE)`, [crypto.randomUUID(), email, passwordHash(password)]);
+  else await pool.query("UPDATE app_users SET role = 'admin', active = TRUE, updated_at = NOW() WHERE LOWER(email) = $1", [email]);
+}
 async function getSession(request) {
   const token = parseCookies(request).admin_session;
-  if (!token || !pool || !process.env.ADMIN_EMAIL) return null;
-  const result = await pool.query("SELECT 'admin' AS role, email FROM admin_sessions WHERE token_hash = $1 AND expires_at > NOW() AND LOWER(email) = LOWER($2)", [sessionHash(token), process.env.ADMIN_EMAIL]);
+  if (!token || !pool) return null;
+  const result = await pool.query(`SELECT u.id AS "userId", u.email, u.full_name AS "fullName", u.role, u.linked_driver_id AS "linkedDriverId"
+    FROM admin_sessions s JOIN app_users u ON LOWER(u.email) = LOWER(s.email)
+    WHERE s.token_hash = $1 AND s.expires_at > NOW() AND u.active = TRUE`, [sessionHash(token)]);
   return result.rows[0] || null;
 }
 async function isAdmin(request) { return (await getSession(request))?.role === 'admin'; }
@@ -312,6 +361,11 @@ async function requireStaff(request, response) {
   return null;
 }
 async function requireAdmin(request, response) { if (await isAdmin(request)) return true; sendJson(response, 403, { error: 'Esta acción requiere acceso de administradora.' }); return false; }
+function requirePermission(session, response, permission) {
+  if (hasPermission(session, permission)) return true;
+  sendJson(response, 403, { error: 'Tu usuario no tiene permiso para realizar esta acción.' });
+  return false;
+}
 function databaseUnavailable(response) { sendJson(response, 503, { error: 'La base de datos aún no está disponible.' }); }
 function sendHtml(response, status, html) { response.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); response.end(html); }
 function motiveConfigured() { return Boolean(process.env.MOTIVE_CLIENT_ID && process.env.MOTIVE_CLIENT_SECRET && process.env.MOTIVE_REDIRECT_URI && process.env.MOTIVE_TOKEN_ENCRYPTION_KEY); }
@@ -573,19 +627,20 @@ async function handleApi(request, response, url) {
   if (!databaseReady) { databaseUnavailable(response); return true; }
   if (url.pathname === '/api/auth/status' && request.method === 'GET') {
     const session = await getSession(request);
-    sendJson(response, 200, { authenticated: Boolean(session), role: session?.role || null });
+    sendJson(response, 200, { authenticated: Boolean(session), role: session?.role || null, fullName: session?.fullName || null });
     return true;
   }
   if (url.pathname === '/api/auth/login' && request.method === 'POST') {
-    if (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD) { sendJson(response, 503, { error: 'Falta configurar ADMIN_EMAIL y ADMIN_PASSWORD en Railway.' }); return true; }
-    const body = await readJson(request), email = cleanText(body.email, 160).toLowerCase(), password = typeof body.password === 'string' ? body.password : '';
-    if (!secureEquals(email, process.env.ADMIN_EMAIL.toLowerCase()) || !secureEquals(password, process.env.ADMIN_PASSWORD)) { sendJson(response, 401, { error: 'Correo o contraseña incorrectos.' }); return true; }
-    const role = 'admin';
+    const body = await readJson(request), email = normalizeEmail(body.email), password = typeof body.password === 'string' ? body.password : '';
+    const userResult = await pool.query('SELECT id, email, full_name AS "fullName", password_hash AS "passwordHash", role, linked_driver_id AS "linkedDriverId" FROM app_users WHERE LOWER(email) = $1 AND active = TRUE', [email]);
+    const user = userResult.rows[0];
+    if (!user || !passwordMatches(password, user.passwordHash)) { sendJson(response, 401, { error: 'Correo o contraseña incorrectos.' }); return true; }
+    const role = user.role;
     const token = crypto.randomBytes(32).toString('base64url');
     await pool.query('DELETE FROM admin_sessions WHERE expires_at < NOW()');
     await pool.query('INSERT INTO admin_sessions (token_hash, role, email, expires_at) VALUES ($1, $2, $3, NOW() + INTERVAL \'12 hours\')', [sessionHash(token), role, email]);
     response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Set-Cookie': `admin_session=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=43200` });
-    response.end(JSON.stringify({ authenticated: true, role })); return true;
+    response.end(JSON.stringify({ authenticated: true, role, fullName: user.fullName })); return true;
   }
   if (url.pathname === '/api/auth/logout' && request.method === 'POST') {
     const token = parseCookies(request).admin_session;
@@ -593,12 +648,60 @@ async function handleApi(request, response, url) {
     response.writeHead(204, { 'Set-Cookie': 'admin_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0' }); response.end(); return true;
   }
   if (!await requireStaff(request, response)) return true;
+  if (url.pathname === '/api/users' && request.method === 'GET') {
+    const session = await getSession(request);
+    if (!requirePermission(session, response, 'users.manage')) return true;
+    const users = await pool.query(`SELECT u.id, u.email, u.full_name AS "fullName", u.role, u.linked_driver_id AS "linkedDriverId", d.name AS "linkedDriverName", u.active, u.created_at AS "createdAt"
+      FROM app_users u LEFT JOIN drivers d ON d.id = u.linked_driver_id ORDER BY u.active DESC, u.full_name ASC`);
+    sendJson(response, 200, users.rows); return true;
+  }
+  if (url.pathname === '/api/users' && request.method === 'POST') {
+    const session = await getSession(request);
+    if (!requirePermission(session, response, 'users.manage')) return true;
+    const body = await readJson(request);
+    const email = normalizeEmail(body.email), fullName = cleanText(body.fullName, 120), password = typeof body.password === 'string' ? body.password : '';
+    const role = cleanText(body.role, 30), linkedDriverId = cleanText(body.linkedDriverId, 100) || null;
+    if (!email || !email.includes('@') || !fullName || !validRole(role) || password.length < 8) { sendJson(response, 400, { error: 'Indica nombre, correo, rol y una contraseña de al menos 8 caracteres.' }); return true; }
+    if (role === 'driver' && !linkedDriverId) { sendJson(response, 400, { error: 'Relaciona el usuario chofer con su registro de Motive.' }); return true; }
+    if (linkedDriverId) {
+      const driver = await pool.query('SELECT id FROM drivers WHERE id = $1 AND active = TRUE', [linkedDriverId]);
+      if (!driver.rowCount) { sendJson(response, 400, { error: 'El chofer relacionado no existe o está inactivo.' }); return true; }
+    }
+    try {
+      const created = await pool.query(`INSERT INTO app_users (id, email, full_name, password_hash, role, linked_driver_id)
+        VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, email, full_name AS "fullName", role, linked_driver_id AS "linkedDriverId", active`, [crypto.randomUUID(), email, fullName, passwordHash(password), role, linkedDriverId]);
+      sendJson(response, 201, created.rows[0]);
+    } catch (error) { if (error.code === '23505') sendJson(response, 409, { error: 'Ya existe un usuario con ese correo.' }); else throw error; }
+    return true;
+  }
+  const userMatch = url.pathname.match(/^\/api\/users\/([^/]+)$/);
+  if (userMatch && request.method === 'PATCH') {
+    const session = await getSession(request);
+    if (!requirePermission(session, response, 'users.manage')) return true;
+    const userId = decodeURIComponent(userMatch[1]), body = await readJson(request);
+    const fullName = cleanText(body.fullName, 120), role = cleanText(body.role, 30), linkedDriverId = cleanText(body.linkedDriverId, 100) || null;
+    const active = typeof body.active === 'boolean' ? body.active : null, password = typeof body.password === 'string' ? body.password : '';
+    if (!fullName || !validRole(role) || (role === 'driver' && !linkedDriverId) || (password && password.length < 8)) { sendJson(response, 400, { error: 'Verifica nombre, rol, chofer relacionado y contraseña.' }); return true; }
+    if (linkedDriverId) {
+      const driver = await pool.query('SELECT id FROM drivers WHERE id = $1 AND active = TRUE', [linkedDriverId]);
+      if (!driver.rowCount) { sendJson(response, 400, { error: 'El chofer relacionado no existe o está inactivo.' }); return true; }
+    }
+    if (session.userId === userId && (role !== 'admin' || active === false)) { sendJson(response, 400, { error: 'No puedes quitar ni desactivar tu propio acceso de administradora.' }); return true; }
+    const result = await pool.query(`UPDATE app_users SET full_name = $1, role = $2, linked_driver_id = $3, active = COALESCE($4, active),
+      password_hash = CASE WHEN $5 <> '' THEN $6 ELSE password_hash END, updated_at = NOW()
+      WHERE id = $7 RETURNING id, email, full_name AS "fullName", role, linked_driver_id AS "linkedDriverId", active`, [fullName, role, linkedDriverId, active, password, password ? passwordHash(password) : '', userId]);
+    if (!result.rowCount) { sendJson(response, 404, { error: 'No se encontró el usuario.' }); return true; }
+    if (active === false) await pool.query('DELETE FROM admin_sessions WHERE LOWER(email) = LOWER((SELECT email FROM app_users WHERE id = $1))', [userId]);
+    sendJson(response, 200, result.rows[0]); return true;
+  }
   if (url.pathname === '/api/motive/status' && request.method === 'GET') {
+    if (!await requireAdmin(request, response)) return true;
     const connection = await pool.query('SELECT connected_at AS "connectedAt", last_synced_at AS "lastSyncedAt" FROM motive_connection WHERE id = TRUE');
     sendJson(response, 200, { configured: motiveConfigured(), connected: Boolean(connection.rowCount), ...(connection.rows[0] || {}) });
     return true;
   }
   if (url.pathname === '/api/motive/connect' && request.method === 'GET') {
+    if (!await requireAdmin(request, response)) return true;
     if (!motiveConfigured()) { sendHtml(response, 503, '<h1>Falta configurar Motive</h1><p>Agrega MOTIVE_CLIENT_ID, MOTIVE_CLIENT_SECRET, MOTIVE_REDIRECT_URI y MOTIVE_TOKEN_ENCRYPTION_KEY en Railway.</p>'); return true; }
     const state = crypto.randomUUID();
     await pool.query('DELETE FROM motive_oauth_states WHERE expires_at < NOW()');
@@ -608,6 +711,7 @@ async function handleApi(request, response, url) {
     response.writeHead(302, { Location: authorizationUrl.toString(), 'Cache-Control': 'no-store' }); response.end(); return true;
   }
   if (url.pathname === '/api/motive/callback' && request.method === 'GET') {
+    if (!await requireAdmin(request, response)) return true;
     const code = url.searchParams.get('code'), state = url.searchParams.get('state');
     if (!motiveConfigured() || !code || !state) { sendHtml(response, 400, '<h1>No se pudo conectar Motive</h1><p>Falta un código de autorización o la configuración de Motive.</p>'); return true; }
     const stateResult = await pool.query('DELETE FROM motive_oauth_states WHERE state = $1 AND expires_at > NOW() RETURNING state', [state]);
@@ -617,6 +721,7 @@ async function handleApi(request, response, url) {
     sendHtml(response, 200, '<h1>Motive conectado</h1><p>La autorización se guardó de forma segura. Ahora abre <code>/api/motive/sync</code> para importar las unidades, odómetros y choferes.</p>'); return true;
   }
   if (url.pathname === '/api/motive/sync' && request.method === 'GET') {
+    if (!await requireAdmin(request, response)) return true;
     if (!motiveConfigured()) { sendJson(response, 503, { error: 'Falta configurar Motive en Railway.' }); return true; }
     sendJson(response, 200, await syncMotiveVehicles()); return true;
   }
@@ -628,6 +733,8 @@ async function handleApi(request, response, url) {
     return true;
   }
   if (url.pathname === '/api/fuel-inventory' && request.method === 'GET') {
+    const session = await getSession(request);
+    if (!hasPermission(session, 'inventory.read') && !hasPermission(session, 'fuel.create.vehicle') && !hasPermission(session, 'fuel.create.corral_arena')) { sendJson(response, 403, { error: 'Tu usuario no tiene permiso para consultar disponibilidad de diésel.' }); return true; }
     const tanks = await pool.query('SELECT location, balance_gallons AS "balanceGallons", minimum_gallons AS "minimumGallons", updated_at AS "updatedAt" FROM fuel_tanks ORDER BY location');
     sendJson(response, 200, { tanks: tanks.rows }); return true;
   }
@@ -641,7 +748,8 @@ async function handleApi(request, response, url) {
     sendJson(response, 200, { tanks: result.rows }); return true;
   }
   if (url.pathname === '/api/fuel-inventory/movements' && request.method === 'GET') {
-    if (!await requireStaff(request, response)) return true;
+    const session = await getSession(request);
+    if (!requirePermission(session, response, 'inventory.movements.read')) return true;
     const movements = await pool.query(`SELECT m.movement_id AS id, m.created_at AS "createdAt", m.tank_location AS "tankLocation", m.movement_type AS "movementType", m.gallons, m.balance_after AS "balanceAfter",
       COALESCE(p.recorded_by_email, a.recorded_by_email, f.driver_name, 'Sistema') AS "recordedBy",
       CASE
@@ -683,7 +791,8 @@ async function handleApi(request, response, url) {
     return true;
   }
   if (url.pathname === '/api/fuel-purchases' && request.method === 'GET') {
-    if (!await requireStaff(request, response)) return true;
+    const session = await getSession(request);
+    if (!requirePermission(session, response, 'purchases.read')) return true;
     const purchases = await pool.query(`SELECT id, created_at AS "createdAt", tank_location AS "tankLocation", gallons, invoice_file AS "invoiceFile", invoice_url AS "invoiceUrl", recorded_by_email AS "recordedByEmail"
       FROM fuel_purchases ORDER BY created_at DESC, purchase_id DESC LIMIT 30`);
     sendJson(response, 200, purchases.rows); return true;
@@ -691,6 +800,7 @@ async function handleApi(request, response, url) {
   if (url.pathname === '/api/fuel-purchases' && request.method === 'POST') {
     const session = await requireStaff(request, response);
     if (!session) return true;
+    if (!requirePermission(session, response, 'purchases.create')) return true;
     const body = await readJson(request);
     const location = cleanText(body.tankLocation, 20), gallons = Number(body.gallons), invoiceFile = cleanText(body.invoiceFile, 180), invoiceUrl = cleanText(body.invoiceUrl, 1_000);
     if (!['Hobbs', 'Orla'].includes(location) || !Number.isFinite(gallons) || gallons <= 0 || gallons > 100_000 || !invoiceFile || !isCloudinaryEvidenceUrl(invoiceUrl)) { sendJson(response, 400, { error: 'Completa la bomba, los galones y la factura válida de la compra.' }); return true; }
@@ -709,6 +819,8 @@ async function handleApi(request, response, url) {
     return true;
   }
   if (url.pathname === '/api/units' && request.method === 'GET') {
+    const session = await getSession(request);
+    if (!hasPermission(session, 'units.read') && !hasPermission(session, 'fuel.create.vehicle')) { sendJson(response, 403, { error: 'Tu usuario no tiene permiso para consultar unidades.' }); return true; }
     const result = await pool.query('SELECT id, number, identifier AS plates, description, motive_odometer AS "motiveOdometer", motive_odometer_unit AS "motiveOdometerUnit", motive_odometer_updated_at AS "motiveOdometerUpdatedAt" FROM units ORDER BY number');
     sendJson(response, 200, result.rows); return true;
   }
@@ -723,11 +835,16 @@ async function handleApi(request, response, url) {
     return true;
   }
   if (url.pathname === '/api/drivers' && request.method === 'GET') {
-    const result = await pool.query('SELECT id, motive_driver_id AS "motiveDriverId", name FROM drivers WHERE active = TRUE ORDER BY name');
+    const session = await getSession(request);
+    if (!hasPermission(session, 'drivers.read') && !hasPermission(session, 'fuel.create.vehicle')) { sendJson(response, 403, { error: 'Tu usuario no tiene permiso para consultar choferes.' }); return true; }
+    const result = session.role === 'driver'
+      ? await pool.query('SELECT id, motive_driver_id AS "motiveDriverId", name FROM drivers WHERE id = $1 AND active = TRUE', [session.linkedDriverId])
+      : await pool.query('SELECT id, motive_driver_id AS "motiveDriverId", name FROM drivers WHERE active = TRUE ORDER BY name');
     sendJson(response, 200, result.rows); return true;
   }
   if (url.pathname === '/api/driver-assignments' && request.method === 'GET') {
-    if (!await requireStaff(request, response)) return true;
+    const session = await getSession(request);
+    if (!requirePermission(session, response, 'assignments.read')) return true;
     const result = await pool.query(`SELECT log_id AS id, created_at AS "createdAt", unit_number AS "unitNumber", previous_driver_name AS "previousDriverName", new_driver_name AS "newDriverName", actor_role AS "actorRole", actor_email AS "actorEmail", status, message
       FROM driver_assignment_log ORDER BY created_at DESC, log_id DESC LIMIT 50`);
     sendJson(response, 200, result.rows); return true;
@@ -735,6 +852,7 @@ async function handleApi(request, response, url) {
   if (url.pathname === '/api/driver-assignments' && request.method === 'POST') {
     const session = await requireStaff(request, response);
     if (!session) return true;
+    if (!requirePermission(session, response, 'assignments.write')) return true;
     const body = await readJson(request);
     const unitId = cleanText(body.unitId, 80), driverId = cleanText(body.driverId, 100);
     if (!unitId || !driverId) { sendJson(response, 400, { error: 'Selecciona una unidad y un chofer válidos.' }); return true; }
@@ -754,6 +872,8 @@ async function handleApi(request, response, url) {
     sendJson(response, 200, { unitNumber: unit.number, driverName: driver.name, ...assignmentResponse }); return true;
   }
   if (url.pathname === '/api/personnel-control' && request.method === 'GET') {
+    const session = await getSession(request);
+    if (!hasPermission(session, 'personnel.read.own') && !hasPermission(session, 'personnel.read.all')) { sendJson(response, 403, { error: 'Tu usuario no tiene permiso para consultar reportes de personal.' }); return true; }
     const status = cleanText(url.searchParams.get('status') || '', 20);
     const movementType = cleanText(url.searchParams.get('movementType') || '', 40);
     const validStatuses = ['pending', 'reviewed', 'approved'];
@@ -767,6 +887,7 @@ async function handleApi(request, response, url) {
       if (!validMovementTypes.includes(movementType)) { sendJson(response, 400, { error: 'El tipo de movimiento no es válido.' }); return true; }
       values.push(movementType); conditions.push(`movement_type = $${values.length}`);
     }
+    if (!hasPermission(session, 'personnel.read.all')) { values.push(session.email); conditions.push(`LOWER(reported_by_email) = LOWER($${values.length})`); }
     const reports = await pool.query(`SELECT id, batch_id AS "batchId", created_at AS "createdAt", effective_date AS "effectiveDate", movement_type AS "movementType", driver_id AS "driverId", driver_name AS "driverName", unit_id AS "unitId", unit_number AS "unitNumber", reason, notes, status, reported_by_email AS "reportedByEmail", status_updated_at AS "statusUpdatedAt", status_updated_by_email AS "statusUpdatedByEmail"
       FROM personnel_control_reports ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''}
       ORDER BY effective_date DESC, created_at DESC, report_id DESC LIMIT 200`, values);
@@ -775,6 +896,7 @@ async function handleApi(request, response, url) {
   if (url.pathname === '/api/personnel-control' && request.method === 'POST') {
     const session = await requireStaff(request, response);
     if (!session) return true;
+    if (!requirePermission(session, response, 'personnel.create')) return true;
     const body = await readJson(request);
     const validMovementTypes = ['onboarding', 'offboarding', 'temporary_assignment', 'permanent_assignment', 'time_off', 'unreported_change', 'weekly_review'];
     const items = Array.isArray(body.items) ? body.items : [body];
@@ -826,6 +948,7 @@ async function handleApi(request, response, url) {
   if (personnelBatchStatusMatch && request.method === 'PATCH') {
     const session = await requireStaff(request, response);
     if (!session) return true;
+    if (!hasPermission(session, 'personnel.review')) { sendJson(response, 403, { error: 'Solo administración puede cambiar el estado de un reporte.' }); return true; }
     const body = await readJson(request);
     const status = cleanText(body.status, 20);
     if (!['pending', 'reviewed', 'approved'].includes(status)) { sendJson(response, 400, { error: 'Selecciona un estado válido.' }); return true; }
@@ -840,6 +963,7 @@ async function handleApi(request, response, url) {
   if (personnelStatusMatch && request.method === 'PATCH') {
     const session = await requireStaff(request, response);
     if (!session) return true;
+    if (!hasPermission(session, 'personnel.review')) { sendJson(response, 403, { error: 'Solo administración puede cambiar el estado de un reporte.' }); return true; }
     const body = await readJson(request);
     const status = cleanText(body.status, 20);
     if (!['pending', 'reviewed', 'approved'].includes(status)) { sendJson(response, 400, { error: 'Selecciona un estado válido.' }); return true; }
@@ -849,6 +973,8 @@ async function handleApi(request, response, url) {
     sendJson(response, 200, updated.rows[0]); return true;
   }
   if (url.pathname === '/api/evidence' && request.method === 'POST') {
+    const session = await getSession(request);
+    if (!requirePermission(session, response, 'evidence.upload')) return true;
     const body = await readJson(request, 12_000_000);
     sendJson(response, 201, await uploadEvidenceToCloudinary(body.imageData, body.kind)); return true;
   }
@@ -867,6 +993,7 @@ async function handleApi(request, response, url) {
   if (url.pathname === '/api/records' && request.method === 'GET') {
     const session = await requireStaff(request, response);
     if (!session) return true;
+    if (!hasPermission(session, 'records.read.all') && !hasPermission(session, 'records.read.own')) { sendJson(response, 403, { error: 'Tu usuario no tiene permiso para consultar registros.' }); return true; }
     let filter;
     try { filter = recordsDateFilter(url); }
     catch (error) { sendJson(response, 400, { error: error.message }); return true; }
@@ -875,6 +1002,12 @@ async function handleApi(request, response, url) {
     const requestedLimit = Number.parseInt(url.searchParams.get('limit') || String(recordsPageSize), 10);
     const limit = exportAll ? maxRecordsExport : Math.min(maxRecordsPageSize, Math.max(1, Number.isSafeInteger(requestedLimit) ? requestedLimit : recordsPageSize));
     const requestedSafePage = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+    if (hasPermission(session, 'records.read.own')) {
+      if (session.role === 'driver' && !session.linkedDriverId) { sendJson(response, 403, { error: 'Tu usuario chofer aún no está relacionado con tu ficha de Motive.' }); return true; }
+      filter.values.push(session.role === 'driver' ? session.linkedDriverId : session.email);
+      const ownCondition = session.role === 'driver' ? `driver_id = $${filter.values.length}` : `LOWER(recorded_by_email) = LOWER($${filter.values.length})`;
+      filter.where = filter.where ? `${filter.where} AND ${ownCondition}` : `WHERE ${ownCondition}`;
+    }
     const columns = 'id, folio, created_at AS "createdAt", unit_id AS "unitId", unit_number AS "unitNumber", identifier AS plates, driver_name AS "driverName", odometer, gallons, amount, station, fuel_source AS "fuelSource", record_type AS "recordType", corral_arena_code AS "corralArenaCode", comments, ticket_file AS "ticketFile", odometer_file AS "odometerFile", ticket_url AS "ticketUrl", odometer_url AS "odometerUrl", odometer_warning AS "odometerWarning", odometer_reference AS "odometerReference", odometer_difference AS "odometerDifference"';
     const motiveColumns = session.role === 'admin' ? ', motive_assignment_status AS "motiveAssignmentStatus", motive_assignment_message AS "motiveAssignmentMessage", motive_assignment_updated_at AS "motiveAssignmentUpdatedAt"' : '';
     const countResult = await pool.query(`SELECT COUNT(*)::integer AS total FROM fuel_records ${filter.where}`, filter.values);
@@ -889,7 +1022,8 @@ async function handleApi(request, response, url) {
     }); return true;
   }
   if (url.pathname === '/api/reconciliation' && request.method === 'GET') {
-    if (!await requireStaff(request, response)) return true;
+    const session = await getSession(request);
+    if (!requirePermission(session, response, 'reconciliation.read')) return true;
     let filter;
     try { filter = reconciliationDateFilter(url); }
     catch (error) { sendJson(response, 400, { error: error.message }); return true; }
@@ -952,12 +1086,14 @@ async function handleApi(request, response, url) {
   if (url.pathname === '/api/records' && request.method === 'POST') {
     const body = await readJson(request);
     const session = await getSession(request);
+    if (!session) { sendJson(response, 401, { error: 'Inicia sesión para registrar una carga.' }); return true; }
     const id = cleanText(body.id, 80) || crypto.randomUUID(), recordType = cleanText(body.recordType, 30) === 'corral_arena' ? 'corral_arena' : 'vehicle', gallons = Number(body.gallons), amount = body.amount === null || body.amount === '' || body.amount === undefined ? null : Number(body.amount);
     const isCorralArena = recordType === 'corral_arena', odometer = isCorralArena ? null : Number(body.odometer), corralArenaCode = cleanText(body.corralArenaCode, 60), comments = cleanText(body.comments, 500);
     const driverId = cleanText(body.driverId, 100), corralArenaResponsible = cleanText(body.driverName, 120), fuelSource = cleanText(body.fuelSource, 20).toLowerCase(), pilotLocation = cleanText(body.station, 120), ticketFile = cleanText(body.ticketFile, 180), odometerFile = cleanText(body.odometerFile, 180), ticketUrl = cleanText(body.ticketUrl, 1_000), odometerUrl = cleanText(body.odometerUrl, 1_000);
     const tankLocation = fuelSource === 'hobbs' ? 'Hobbs' : fuelSource === 'orla' ? 'Orla' : null;
     const station = fuelSource === 'pilot' ? pilotLocation : tankLocation;
-    if (isCorralArena && !['admin', 'corral_arena'].includes(session?.role)) { sendJson(response, 403, { error: 'Solo el rol de Corral Arena puede registrar cargas de bidón.' }); return true; }
+    if (isCorralArena && !requirePermission(session, response, 'fuel.create.corral_arena')) return true;
+    if (!isCorralArena && !requirePermission(session, response, 'fuel.create.vehicle')) return true;
     if ((!isCorralArena && (!cleanText(body.unitId, 80) || !Number.isInteger(odometer) || odometer <= 0 || !driverId || !odometerFile || !isCloudinaryEvidenceUrl(odometerUrl))) || (isCorralArena && (!corralArenaCode || !corralArenaResponsible || !tankLocation)) || !Number.isFinite(gallons) || gallons <= 0 || gallons > maxGallonsPerLoad || !['hobbs', 'orla', 'pilot'].includes(fuelSource) || !station || (amount !== null && (!Number.isFinite(amount) || amount <= 0)) || (fuelSource === 'pilot' && amount === null) || !ticketFile || !isCloudinaryEvidenceUrl(ticketUrl)) { sendJson(response, 400, { error: `Datos de carga incompletos o no válidos. Pilot requiere ubicación e importe; Bidón Corral Arena requiere código, responsable y Hobbs u Orla. Máximo: ${maxGallonsPerLoad} galones.` }); return true; }
     let unit = null, driver = null, odometerReference = 0, odometerDifference = 0, odometerWarning = false;
     if (!isCorralArena) {
@@ -972,6 +1108,7 @@ async function handleApi(request, response, url) {
       const driverResult = await pool.query('SELECT id, name, motive_driver_id FROM drivers WHERE id = $1 AND active = TRUE', [driverId]);
       if (!driverResult.rowCount) { sendJson(response, 400, { error: 'Selecciona un chofer válido de la lista.' }); return true; }
       driver = driverResult.rows[0];
+      if (session.role === 'driver' && driver.id !== session.linkedDriverId) { sendJson(response, 403, { error: 'Solo puedes registrar cargas a tu propio nombre.' }); return true; }
     } else driver = { id: null, name: corralArenaResponsible };
     const client = await pool.connect();
     let savedRecord;
@@ -989,7 +1126,7 @@ async function handleApi(request, response, url) {
         const deducted = await client.query('UPDATE fuel_tanks SET balance_gallons = balance_gallons - $1, updated_at = NOW() WHERE location = $2 RETURNING balance_gallons AS "balanceGallons"', [gallons, tankLocation]);
         balanceAfter = deducted.rows[0].balanceGallons;
       }
-      const inserted = await client.query('INSERT INTO fuel_records (id, folio, unit_id, unit_number, identifier, driver_id, driver_name, odometer, gallons, amount, station, fuel_source, record_type, corral_arena_code, comments, ticket_file, odometer_file, ticket_url, odometer_url, motive_assignment_status, motive_assignment_message, odometer_warning, odometer_reference, odometer_difference) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24) RETURNING record_id, created_at', [id, `PENDING-${id}`, unit?.id || null, isCorralArena ? 'BIDÓN CORRAL ARENA' : unit.number, isCorralArena ? `Código: ${corralArenaCode}` : unit.identifier, driver.id, driver.name, odometer, gallons, amount, station, fuelSource, recordType, corralArenaCode || null, comments || null, ticketFile, odometerFile || null, ticketUrl, odometerUrl || null, isCorralArena ? 'not_applicable' : 'processing', isCorralArena ? 'Carga de bidón: no aplica asignación de Motive.' : 'Validando asignacion con Motive...', odometerWarning, odometerReference || null, odometerDifference || null]);
+      const inserted = await client.query('INSERT INTO fuel_records (id, folio, unit_id, unit_number, identifier, driver_id, driver_name, odometer, gallons, amount, station, fuel_source, record_type, corral_arena_code, comments, recorded_by_email, ticket_file, odometer_file, ticket_url, odometer_url, motive_assignment_status, motive_assignment_message, odometer_warning, odometer_reference, odometer_difference) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25) RETURNING record_id, created_at', [id, `PENDING-${id}`, unit?.id || null, isCorralArena ? 'BIDÓN CORRAL ARENA' : unit.number, isCorralArena ? `Código: ${corralArenaCode}` : unit.identifier, driver.id, driver.name, odometer, gallons, amount, station, fuelSource, recordType, corralArenaCode || null, comments || null, session.email, ticketFile, odometerFile || null, ticketUrl, odometerUrl || null, isCorralArena ? 'not_applicable' : 'processing', isCorralArena ? 'Carga de bidón: no aplica asignación de Motive.' : 'Validando asignacion con Motive...', odometerWarning, odometerReference || null, odometerDifference || null]);
       const row = inserted.rows[0], folio = `DC-${new Date(row.created_at).getFullYear()}-${String(row.record_id).padStart(5, '0')}`;
       if (tankLocation) await client.query('INSERT INTO fuel_inventory_movements (tank_location, movement_type, gallons, balance_after, reference_id) VALUES ($1, $2, $3, $4, $5)', [tankLocation, 'fuel_load', -gallons, balanceAfter, id]);
       const saved = await client.query('UPDATE fuel_records SET folio = $1 WHERE record_id = $2 RETURNING id, folio, created_at AS "createdAt", unit_id AS "unitId", unit_number AS "unitNumber", identifier AS plates, driver_name AS "driverName", odometer, gallons, amount, station, fuel_source AS "fuelSource", record_type AS "recordType", corral_arena_code AS "corralArenaCode", comments, ticket_file AS "ticketFile", odometer_file AS "odometerFile", ticket_url AS "ticketUrl", odometer_url AS "odometerUrl", odometer_warning AS "odometerWarning", odometer_reference AS "odometerReference", odometer_difference AS "odometerDifference"', [folio, row.record_id]);

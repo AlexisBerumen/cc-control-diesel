@@ -30,6 +30,7 @@ let fuelPurchases = [];
 let fuelInventoryMovements = [];
 let personnelReports = [];
 let personnelDraftItems = [];
+let appUsers = [];
 let personnelSelectedDriver = null;
 let personnelSelectedUnit = null;
 let unitCatalogPage = 1;
@@ -45,6 +46,8 @@ function money(value) { return new Intl.NumberFormat('es-MX', { style: 'currency
 function number(value) { return new Intl.NumberFormat('es-MX', { maximumFractionDigits: 2 }).format(Number(value || 0)); }
 function fuelSourceLabel(source) { return source === 'hobbs' ? 'Bomba C&C — Hobbs' : source === 'orla' ? 'Bomba C&C — Orla' : source === 'pilot' ? 'Pilot' : 'No indicado'; }
 function canUseCorralArenaFlow() { return userRole === 'admin' || userRole === 'corral_arena'; }
+function hasRole(...roles) { return roles.includes(userRole); }
+function roleLabel(role) { return ({ admin: 'Administración', driver: 'Chofer', corral_arena: 'Corral Arena', dispatcher: 'Dispatcher', supervisor: 'Supervisor', inventory: 'Inventario', reconciliation: 'Conciliación' })[role] || role; }
 function isCorralArenaLoad() { return $('#record-type')?.value === 'corral_arena'; }
 function corralArenaDestination() {
   const code = $('#corral-arena-code')?.value.trim();
@@ -130,6 +133,25 @@ async function loadFuelInventoryMovements() {
   renderFuelInventoryMovements();
 }
 
+function renderUserDriverOptions() {
+  const select = $('#new-user-driver');
+  if (!select) return;
+  const previous = select.value;
+  select.innerHTML = '<option value="">Chofer relacionado (solo chofer)</option>' + drivers.map((driver) => `<option value="${esc(driver.id)}">${esc(driver.name)}</option>`).join('');
+  select.value = previous;
+}
+function renderUsers() {
+  const body = $('#users-body');
+  if (!body) return;
+  body.innerHTML = appUsers.length ? appUsers.map((user) => `<tr><td><strong>${esc(user.fullName)}</strong><br><small>${esc(user.email)}</small></td><td>${esc(roleLabel(user.role))}</td><td>${esc(user.linkedDriverName || 'No aplica')}</td><td><span class="status">${user.active ? 'Activo' : 'Inactivo'}</span></td><td>${user.role === 'admin' && user.active ? 'Protegido' : `<button class="secondary-button" type="button" data-toggle-user="${esc(user.id)}">${user.active ? 'Desactivar' : 'Activar'}</button>`}</td></tr>`).join('') : '<tr class="empty"><td colspan="5">Aún no hay usuarios.</td></tr>';
+}
+async function loadUsers() {
+  const response = await fetch('/api/users');
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'No fue posible consultar los usuarios.');
+  appUsers = data;
+  renderUsers();
+}
 function lastOdometer(unitId) {
   const recordOdometer = records.filter(r => r.unitId === unitId).sort((a, b) => b.odometer - a.odometer)[0]?.odometer || 0;
   const motiveOdometer = Number(units.find(unit => unit.id === unitId)?.motiveOdometer || 0);
@@ -382,7 +404,7 @@ function renderPersonnelControl() {
       <td><strong>${number(batch.reports.length)} movimiento${batch.reports.length === 1 ? '' : 's'}</strong><br><small>Reporte semanal acumulado</small></td>
       <td><details class="personnel-batch-details"><summary>Ver lista de choferes</summary><ul>${batch.reports.map((report) => `<li><strong>${esc(report.driverName)}</strong>${report.unitNumber ? ` · Unidad ${esc(report.unitNumber)}` : ''}<br><small>${esc(personnelMovementLabel(report.movementType))} · ${esc(report.reason)}</small></li>`).join('')}</ul></details></td>
       <td>${esc(batch.reportedByEmail || 'Personal autorizado')}</td>
-      <td>${personnelStatusBadge(batch.status)}<br><select class="personnel-status-select" data-personnel-batch-id="${esc(batch.id)}" aria-label="Actualizar estado del reporte semanal"><option value="pending"${batch.status === 'pending' ? ' selected' : ''}>Pendiente</option><option value="reviewed"${batch.status === 'reviewed' ? ' selected' : ''}>Revisado</option><option value="approved"${batch.status === 'approved' ? ' selected' : ''}>Aprobar reporte</option></select></td>
+      <td>${personnelStatusBadge(batch.status)}${userRole === 'admin' ? `<br><select class="personnel-status-select" data-personnel-batch-id="${esc(batch.id)}" aria-label="Actualizar estado del reporte semanal"><option value="pending"${batch.status === 'pending' ? ' selected' : ''}>Pendiente</option><option value="reviewed"${batch.status === 'reviewed' ? ' selected' : ''}>Revisado</option><option value="approved"${batch.status === 'approved' ? ' selected' : ''}>Aprobar reporte</option></select>` : ''}</td>
     </tr>`).join('')
     : '<tr class="empty"><td colspan="5">No hay reportes semanales que coincidan con los filtros.</td></tr>';
 }
@@ -784,10 +806,11 @@ function updateFuelSourceFields() {
 }
 function updateRecordTypeFields() {
   const canUseCorralArena = canUseCorralArenaFlow();
-  $('#record-type-selector').hidden = !canUseCorralArena;
+  $('#record-type-selector').hidden = !canUseCorralArena || userRole === 'corral_arena';
   const corralArenaOption = $('#record-type').querySelector('option[value="corral_arena"]');
   corralArenaOption.hidden = !canUseCorralArena;
   corralArenaOption.disabled = !canUseCorralArena;
+  if (userRole === 'corral_arena') $('#record-type').value = 'corral_arena';
   if (!canUseCorralArena && $('#record-type').value === 'corral_arena') $('#record-type').value = 'vehicle';
   const corralArena = isCorralArenaLoad();
   $('#vehicle-load-fields').hidden = corralArena;
@@ -1207,27 +1230,82 @@ $('#unit-form').addEventListener('submit', async (event) => {
   } catch (error) { showToast(error.message || 'No se pudo conectar a la base de datos.'); }
 });
 
+$('#new-user-role').addEventListener('change', () => {
+  const isDriver = $('#new-user-role').value === 'driver';
+  $('#new-user-driver').required = isDriver;
+  $('#new-user-driver').disabled = !isDriver;
+  if (!isDriver) $('#new-user-driver').value = '';
+});
+$('#user-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const error = $('#user-form-error');
+  error.textContent = '';
+  const payload = {
+    fullName: $('#new-user-name').value.trim(), email: $('#new-user-email').value.trim(), password: $('#new-user-password').value,
+    role: $('#new-user-role').value, linkedDriverId: $('#new-user-driver').value || null
+  };
+  const button = event.currentTarget.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'No fue posible crear el usuario.');
+    event.currentTarget.reset();
+    $('#new-user-driver').disabled = false;
+    $('#new-user-role').dispatchEvent(new Event('change'));
+    await loadUsers();
+    showToast(`Usuario ${data.fullName} creado.`);
+  } catch (requestError) { error.textContent = requestError.message || 'No fue posible crear el usuario.'; }
+  finally { button.disabled = false; }
+});
+$('#users-body').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-toggle-user]');
+  if (!button) return;
+  const user = appUsers.find((item) => item.id === button.dataset.toggleUser);
+  if (!user) return;
+  button.disabled = true;
+  try {
+    const response = await fetch(`/api/users/${encodeURIComponent(user.id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fullName: user.fullName, role: user.role, linkedDriverId: user.linkedDriverId, active: !user.active }) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'No fue posible actualizar el usuario.');
+    await loadUsers();
+    showToast(`Usuario ${data.active ? 'activado' : 'desactivado'}.`);
+  } catch (requestError) { showToast(requestError.message || 'No fue posible actualizar el usuario.'); }
+  finally { button.disabled = false; }
+});
+
 function setAdminInterface(authenticated, role = null) {
   isAdmin = authenticated;
   userRole = authenticated ? role : null;
+  const canRegister = hasRole('admin', 'driver', 'corral_arena');
+  const canViewRecords = hasRole('admin', 'driver', 'corral_arena', 'reconciliation');
+  const canReconcile = hasRole('admin', 'reconciliation');
+  const canManageInventory = hasRole('admin', 'inventory');
+  const canAssignDrivers = hasRole('admin', 'dispatcher');
+  const canControlPersonnel = hasRole('admin', 'supervisor');
+  const canViewUnits = hasRole('admin', 'dispatcher', 'supervisor');
+  const canManageUsers = hasRole('admin');
   $('#app-content').hidden = !authenticated;
   $('#login-landing').hidden = authenticated;
-  $('#register-link').hidden = !authenticated;
-  $('#registros').hidden = !authenticated;
-  $('#records-link').hidden = !authenticated;
-  $('#conciliacion').hidden = !authenticated;
-  $('#inventario-diesel').hidden = !authenticated;
-  $('#asignar-chofer').hidden = !authenticated;
-  $('#control-personal').hidden = !authenticated;
-  $('#unidades').hidden = !authenticated;
+  $('#register-link').hidden = !canRegister;
+  $('#registro').hidden = !canRegister;
+  $('#records-link').hidden = !canViewRecords;
+  $('#registros').hidden = !canViewRecords;
+  $('#conciliacion').hidden = !canReconcile;
+  $('#inventario-diesel').hidden = !canManageInventory;
+  $('#asignar-chofer').hidden = !canAssignDrivers;
+  $('#control-personal').hidden = !canControlPersonnel;
+  $('#unidades').hidden = !canViewUnits;
+  $('#usuarios').hidden = !canManageUsers;
   $('#unit-form').hidden = role !== 'admin';
   $('#fuel-minimums-form').hidden = role !== 'admin';
   $('#inventory-adjustment-panel').hidden = role !== 'admin';
-  $('#reconciliation-link').hidden = !authenticated;
-  $('#fuel-inventory-link').hidden = !authenticated;
-  $('#driver-assignment-link').hidden = !authenticated;
-  $('#personnel-control-link').hidden = !authenticated;
-  $('#units-link').hidden = !authenticated;
+  $('#reconciliation-link').hidden = !canReconcile;
+  $('#fuel-inventory-link').hidden = !canManageInventory;
+  $('#driver-assignment-link').hidden = !canAssignDrivers;
+  $('#personnel-control-link').hidden = !canControlPersonnel;
+  $('#units-link').hidden = !canViewUnits;
+  $('#users-link').hidden = !canManageUsers;
   $('#login-button').hidden = true;
   $('#logout-button').hidden = !authenticated;
   updateRecordTypeFields();
@@ -1263,15 +1341,30 @@ async function synchronizeWithDatabase() {
       renderUnitCatalog(); renderFuelInventory(); renderFuelPurchases(); renderFuelInventoryMovements(); renderPersonnelControl(); renderPersonnelDraft();
       return;
     }
-    const [unitsResponse, driversResponse, inventoryResponse] = await Promise.all([fetch('/api/units'), fetch('/api/drivers'), fetch('/api/fuel-inventory')]);
-    if (unitsResponse.ok) { units = await unitsResponse.json(); save(STORAGE.units, units); }
-    if (driversResponse.ok) { drivers = await driversResponse.json(); save(STORAGE.drivers, drivers); }
-    if (inventoryResponse.ok) { const inventory = await inventoryResponse.json(); fuelInventory = inventory.tanks || []; }
+    const needsUnits = hasRole('admin', 'driver', 'dispatcher', 'supervisor');
+    const needsDrivers = hasRole('admin', 'driver', 'dispatcher', 'supervisor');
+    const needsInventory = hasRole('admin', 'inventory', 'driver', 'corral_arena');
+    const [unitsResponse, driversResponse, inventoryResponse] = await Promise.all([
+      needsUnits ? fetch('/api/units') : null,
+      needsDrivers ? fetch('/api/drivers') : null,
+      needsInventory ? fetch('/api/fuel-inventory') : null
+    ]);
+    if (unitsResponse?.ok) { units = await unitsResponse.json(); save(STORAGE.units, units); }
+    if (driversResponse?.ok) { drivers = await driversResponse.json(); save(STORAGE.drivers, drivers); }
+    if (inventoryResponse?.ok) { const inventory = await inventoryResponse.json(); fuelInventory = inventory.tanks || []; }
     renderReconciliationUnitOptions();
     renderDriverAssignmentOptions();
+    renderUserDriverOptions();
     renderFuelInventory();
     if (!$('#reconciliation-date-from').value || !$('#reconciliation-date-to').value) setDefaultReconciliationRange();
-    await Promise.all([loadRecordsPage(1), loadReconciliation(), loadDriverAssignmentLog(), loadFuelPurchases(), loadFuelInventoryMovements(), loadPersonnelReports()]);
+    const loads = [];
+    if (hasRole('admin', 'driver', 'corral_arena', 'reconciliation')) loads.push(loadRecordsPage(1));
+    if (hasRole('admin', 'reconciliation')) loads.push(loadReconciliation());
+    if (hasRole('admin', 'dispatcher')) loads.push(loadDriverAssignmentLog());
+    if (hasRole('admin', 'inventory')) loads.push(loadFuelPurchases(), loadFuelInventoryMovements());
+    if (hasRole('admin', 'supervisor')) loads.push(loadPersonnelReports());
+    if (hasRole('admin')) loads.push(loadUsers());
+    await Promise.all(loads);
     renderUnitCatalog(); updateReview();
   } catch { /* El sitio muestra el catálogo inicial hasta que PostgreSQL esté conectado. */ }
 }
@@ -1299,7 +1392,7 @@ $('#login-form').addEventListener('submit', async (event) => {
     $('#login-dialog').close();
     $('#login-form').reset();
     await synchronizeWithDatabase();
-    location.hash = '#registros';
+    location.hash = hasRole('admin', 'driver', 'corral_arena') ? '#registro' : hasRole('dispatcher') ? '#asignar-chofer' : hasRole('supervisor') ? '#control-personal' : hasRole('inventory') ? '#inventario-diesel' : hasRole('reconciliation') ? '#conciliacion' : '#registro';
     showToast('Sesión iniciada.');
   } catch (error) { $('#login-error').textContent = error.message || 'No fue posible iniciar sesión.'; }
   button.disabled = false;
@@ -1314,6 +1407,7 @@ $('#logout-button').addEventListener('click', async () => {
   fuelInventoryMovements = [];
   personnelReports = [];
   personnelDraftItems = [];
+  appUsers = [];
   units = [];
   drivers = [];
   fuelInventory = [];
@@ -1329,6 +1423,7 @@ $('#logout-button').addEventListener('click', async () => {
   renderFuelInventoryMovements();
   renderPersonnelControl();
   renderPersonnelDraft();
+  renderUsers();
   location.hash = '#registro';
   showToast('Sesión cerrada.');
 });

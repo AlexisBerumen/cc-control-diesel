@@ -27,6 +27,7 @@
         <a id="driver-assignment-link" href="#asignar-chofer" hidden>Asignar chofer</a>
         <a id="personnel-control-link" href="#control-personal" hidden>Control semanal</a>
         <a id="units-link" href="#unidades" hidden>Unidades</a>
+        <a id="users-link" href="#usuarios" hidden>Usuarios</a>
         <button id="login-button" class="nav-button" type="button" hidden>Iniciar sesión</button>
         <button id="logout-button" class="nav-button" type="button" hidden>Salir</button>
       </nav>
@@ -418,6 +419,22 @@
           </div>
           <div class="table-wrap"><table class="personnel-control-table"><thead><tr><th>Enviado</th><th>Reporte</th><th>Lista acumulada</th><th>Reportó</th><th>Estado</th></tr></thead><tbody id="personnel-control-body"><tr class="empty"><td colspan="5">Aún no hay reportes semanales registrados.</td></tr></tbody></table></div>
         </div>
+      </section>
+
+      <section id="usuarios" class="card" hidden>
+        <div class="records-heading"><div><p class="eyebrow">Accesos</p><h2>Usuarios y permisos</h2><p class="muted">Crea cuentas, asigna su rol y, para cada chofer, relaciónalo con su ficha de Motive.</p></div></div>
+        <form id="user-form" class="add-unit-form">
+          <input id="new-user-name" maxlength="120" placeholder="Nombre completo" aria-label="Nombre completo" required />
+          <input id="new-user-email" type="email" maxlength="160" placeholder="Correo" aria-label="Correo" required />
+          <input id="new-user-password" type="password" minlength="8" placeholder="Contraseña temporal" aria-label="Contraseña temporal" required />
+          <select id="new-user-role" aria-label="Rol" required>
+            <option value="driver">Chofer</option><option value="dispatcher">Dispatcher</option><option value="supervisor">Supervisor</option><option value="inventory">Inventario</option><option value="reconciliation">Conciliación</option><option value="corral_arena">Corral Arena</option><option value="admin">Administración</option>
+          </select>
+          <select id="new-user-driver" aria-label="Chofer relacionado"><option value="">Chofer relacionado (solo chofer)</option></select>
+          <button class="secondary-button" type="submit">Crear usuario</button>
+        </form>
+        <p id="user-form-error" class="error" role="alert"></p>
+        <div class="table-wrap"><table><thead><tr><th>Usuario</th><th>Rol</th><th>Chofer Motive</th><th>Estado</th><th>Acción</th></tr></thead><tbody id="users-body"><tr class="empty"><td colspan="5">Aún no hay usuarios.</td></tr></tbody></table></div>
       </section>
 
       <section id="unidades" class="card units-card" hidden>
