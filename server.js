@@ -518,6 +518,27 @@ function motiveGpsSerial(entry) {
   const gateway = vehicle?.eld_device || vehicle?.eldDevice || vehicle?.vehicle_gateway || vehicle?.vehicleGateway || {};
   return cleanText(gateway.identifier || gateway.serial_number || gateway.serialNumber || '', 120);
 }
+function motiveVehicleDescription(entry) {
+  const vehicle = entry?.vehicle && typeof entry.vehicle === 'object' ? entry.vehicle : entry;
+  const details = vehicle?.vehicle_details || vehicle?.vehicleDetails || vehicle?.details || vehicle;
+  const make = cleanText(details?.make || vehicle?.make || '', 60);
+  const model = cleanText(details?.model || vehicle?.model || '', 60);
+  const year = cleanText(details?.year || vehicle?.year || '', 10);
+  return [make, model, year].filter(Boolean).join(' ') || 'Unidad importada desde Motive';
+}
+async function findOrCreateMotiveUnit(number, vehicle) {
+  const existing = await pool.query('SELECT id FROM units WHERE LOWER(number) = LOWER($1)', [number]);
+  if (existing.rowCount) return { id: existing.rows[0].id, imported: false };
+  const identifier = motiveGpsSerial(vehicle) ? `GPS: ${motiveGpsSerial(vehicle)}` : 'Sin GPS asignado';
+  try {
+    await pool.query('INSERT INTO units (id, number, identifier, description) VALUES ($1, $2, $3, $4) ON CONFLICT (number) DO NOTHING', [unitId(number), number, identifier, motiveVehicleDescription(vehicle)]);
+  } catch (error) {
+    if (error.code !== '23505') throw error;
+  }
+  const created = await pool.query('SELECT id FROM units WHERE LOWER(number) = LOWER($1)', [number]);
+  if (!created.rowCount) throw new Error(`No fue posible crear la unidad ${number} desde Motive.`);
+  return { id: created.rows[0].id, imported: true };
+}
 async function gpsInventoryReport() {
   const vehicles = await fetchMotiveList('/v1/vehicles', ['vehicles']);
   return vehicles.filter(motiveVehicleIsActive).map((entry) => {
@@ -527,7 +548,7 @@ async function gpsInventoryReport() {
 }
 async function syncMotiveVehiclesInternal() {
   const accessToken = await getMotiveAccessToken();
-  let page = 1, total = Infinity, matched = 0, received = 0, vehiclesFound = 0, missingNumber = 0, missingOdometer = 0, odometerReadingsSaved = 0, responseShape = [], motiveEndpoint = 'v2';
+  let page = 1, total = Infinity, matched = 0, imported = 0, received = 0, vehiclesFound = 0, missingNumber = 0, missingOdometer = 0, odometerReadingsSaved = 0, responseShape = [], motiveEndpoint = 'v2';
   while ((page - 1) * 100 < total) {
     let response = await fetch(`https://api.gomotive.com/v2/vehicle_locations?per_page=100&page_no=${page}`, { headers: { Authorization: `Bearer ${accessToken}`, 'X-Metric-Units': 'false', 'X-Time-Zone': 'America/Mexico_City' } });
     let data = await response.json();
@@ -552,14 +573,16 @@ async function syncMotiveVehiclesInternal() {
       const number = vehicleDetails.number || vehicle.number || vehicleDetails.vehicle_number || vehicle.vehicle_number;
       const reading = location.true_odometer ?? location.odometer ?? vehicleDetails.true_odometer ?? vehicleDetails.odometer;
       if (!number) { missingNumber += 1; continue; }
+      const localUnit = await findOrCreateMotiveUnit(number, vehicle);
+      if (localUnit.imported) imported += 1;
       if (!Number.isFinite(Number(reading)) || Number(reading) <= 0) {
         const motiveVehicleId = vehicleDetails.id || vehicle.id;
-        if (motiveVehicleId) await pool.query('UPDATE units SET motive_vehicle_id = $1 WHERE LOWER(number) = LOWER($2)', [String(motiveVehicleId), number]);
+        if (motiveVehicleId) await pool.query('UPDATE units SET motive_vehicle_id = $1 WHERE id = $2', [String(motiveVehicleId), localUnit.id]);
         missingOdometer += 1; continue;
       }
       const motiveTimestamp = new Date(location.located_at || location.updated_at || vehicleDetails.updated_at || Date.now());
       const observedAt = Number.isFinite(motiveTimestamp.getTime()) ? motiveTimestamp.toISOString() : new Date().toISOString();
-      const updated = await pool.query('UPDATE units SET motive_vehicle_id = $1, motive_odometer = $2, motive_odometer_unit = $3, motive_odometer_updated_at = $4 WHERE LOWER(number) = LOWER($5) RETURNING id', [String(vehicleDetails.id || vehicle.id), Number(reading), 'mi', observedAt, number]);
+      const updated = await pool.query('UPDATE units SET motive_vehicle_id = $1, motive_odometer = $2, motive_odometer_unit = $3, motive_odometer_updated_at = $4 WHERE id = $5 RETURNING id', [String(vehicleDetails.id || vehicle.id), Number(reading), 'mi', observedAt, localUnit.id]);
       if (updated.rowCount) {
         matched += 1;
         const history = await pool.query(`INSERT INTO motive_odometer_readings (unit_id, odometer, odometer_unit, observed_at)
@@ -577,7 +600,7 @@ async function syncMotiveVehiclesInternal() {
   try { driverSync = await syncMotiveDrivers(accessToken); }
   catch (error) { driverSync = { driversReceived: 0, driversSynced: 0, driverSyncError: error.message }; }
   await pool.query('UPDATE motive_connection SET last_synced_at = NOW() WHERE id = TRUE');
-  return { vehiclesReceived: vehiclesFound, vehiclesWithOdometer: received, unitsMatched: matched, unitsWithoutMatch: Math.max(received - matched, 0), missingNumber, missingOdometer, odometerReadingsSaved, motiveEndpoint, motiveResponseFields: responseShape, ...driverSync };
+  return { vehiclesReceived: vehiclesFound, vehiclesWithOdometer: received, unitsMatched: matched, unitsImported: imported, unitsWithoutMatch: Math.max(received - matched, 0), missingNumber, missingOdometer, odometerReadingsSaved, motiveEndpoint, motiveResponseFields: responseShape, ...driverSync };
 }
 
 async function syncMotiveDrivers(accessToken) {
@@ -1169,7 +1192,7 @@ function startMotiveSyncSchedule() {
   const run = async () => {
     try {
       const result = await syncMotiveVehicles();
-      console.log(`Sincronización automática de Motive completada: ${result.unitsMatched} unidades actualizadas.`);
+      console.log(`Sincronización automática de Motive completada: ${result.unitsMatched} unidades actualizadas y ${result.unitsImported || 0} agregadas.`);
     } catch (error) {
       console.error('Falló la sincronización automática de Motive:', error.message);
     }
