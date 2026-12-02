@@ -1274,6 +1274,34 @@ $('#users-body').addEventListener('click', async (event) => {
   finally { button.disabled = false; }
 });
 
+const appPageIds = ['registro', 'registros', 'conciliacion', 'inventario-diesel', 'asignar-chofer', 'control-personal', 'unidades', 'usuarios'];
+function pagePermissions() {
+  return {
+    registro: hasRole('admin', 'driver', 'corral_arena'),
+    registros: hasRole('admin', 'driver', 'corral_arena', 'reconciliation'),
+    conciliacion: hasRole('admin', 'reconciliation'),
+    'inventario-diesel': hasRole('admin', 'inventory'),
+    'asignar-chofer': hasRole('admin', 'dispatcher'),
+    'control-personal': hasRole('admin', 'supervisor'),
+    unidades: hasRole('admin', 'dispatcher', 'supervisor'),
+    usuarios: hasRole('admin')
+  };
+}
+function applyPageRoute() {
+  const permissions = pagePermissions();
+  const requested = decodeURIComponent(location.hash.replace(/^#/, ''));
+  const activePage = isAdmin && permissions[requested]
+    ? requested
+    : appPageIds.find((pageId) => permissions[pageId]) || null;
+  appPageIds.forEach((pageId) => { $(`#${pageId}`).hidden = !activePage || pageId !== activePage; });
+  document.querySelectorAll('.topbar nav a[href^="#"]').forEach((link) => {
+    link.classList.toggle('active', Boolean(activePage) && link.getAttribute('href') === `#${activePage}`);
+  });
+  if (isAdmin && activePage && location.hash !== `#${activePage}`) history.replaceState(null, '', `#${activePage}`);
+  if (activePage) window.scrollTo(0, 0);
+}
+window.addEventListener('hashchange', applyPageRoute);
+
 function setAdminInterface(authenticated, role = null) {
   isAdmin = authenticated;
   userRole = authenticated ? role : null;
@@ -1288,15 +1316,7 @@ function setAdminInterface(authenticated, role = null) {
   $('#app-content').hidden = !authenticated;
   $('#login-landing').hidden = authenticated;
   $('#register-link').hidden = !canRegister;
-  $('#registro').hidden = !canRegister;
   $('#records-link').hidden = !canViewRecords;
-  $('#registros').hidden = !canViewRecords;
-  $('#conciliacion').hidden = !canReconcile;
-  $('#inventario-diesel').hidden = !canManageInventory;
-  $('#asignar-chofer').hidden = !canAssignDrivers;
-  $('#control-personal').hidden = !canControlPersonnel;
-  $('#unidades').hidden = !canViewUnits;
-  $('#usuarios').hidden = !canManageUsers;
   $('#unit-form').hidden = role !== 'admin';
   $('#fuel-minimums-form').hidden = role !== 'admin';
   $('#inventory-adjustment-panel').hidden = role !== 'admin';
@@ -1309,6 +1329,7 @@ function setAdminInterface(authenticated, role = null) {
   $('#login-button').hidden = true;
   $('#logout-button').hidden = !authenticated;
   updateRecordTypeFields();
+  applyPageRoute();
 }
 function openLoginDialog() {
   $('#login-error').textContent = '';

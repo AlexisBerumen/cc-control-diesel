@@ -55,16 +55,17 @@
     </section>
 
     <main id="app-content" hidden>
-      <section id="registro" class="page-heading">
-        <div>
+      <section id="registro" class="app-view">
+        <div class="page-heading">
+          <div>
           <p class="eyebrow">Nueva evidencia</p>
           <h1>Registrar carga de diésel</h1>
           <p class="intro">Completa todos los campos y verifica el resumen antes de enviarlo.</p>
+          </div>
+          <div class="secure-note"><span>✓</span> Registro con fecha y hora automática</div>
         </div>
-        <div class="secure-note"><span>✓</span> Registro con fecha y hora automática</div>
-      </section>
 
-      <section class="layout">
+      <div class="layout">
         <form id="fuel-form" class="card form-card" novalidate>
           <div id="record-type-selector" class="load-type-selector">
             <label for="record-type">Tipo de carga</label>
@@ -194,6 +195,7 @@
           </dl>
           <div class="review-tip"><span>i</span><p>Antes de enviar, compara el importe, litros y kilometraje con las evidencias.</p></div>
         </aside>
+      </div>
       </section>
 
       <section id="registros" class="card records-card" hidden>
