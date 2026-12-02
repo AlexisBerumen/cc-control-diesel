@@ -44,6 +44,7 @@ function save(key, value) { localStorage.setItem(key, JSON.stringify(value)); }
 function money(value) { return new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(Number(value || 0)); }
 function number(value) { return new Intl.NumberFormat('es-MX', { maximumFractionDigits: 2 }).format(Number(value || 0)); }
 function fuelSourceLabel(source) { return source === 'hobbs' ? 'Bomba C&C — Hobbs' : source === 'orla' ? 'Bomba C&C — Orla' : source === 'pilot' ? 'Pilot' : 'No indicado'; }
+function canUseCorralArenaFlow() { return userRole === 'admin' || userRole === 'corral_arena'; }
 function isCorralArenaLoad() { return $('#record-type')?.value === 'corral_arena'; }
 function corralArenaDestination() {
   const code = $('#corral-arena-code')?.value.trim();
@@ -782,6 +783,12 @@ function updateFuelSourceFields() {
   else $('#fuel-source-note').textContent = 'Selecciona la bomba o gasolinera donde cargaste.';
 }
 function updateRecordTypeFields() {
+  const canUseCorralArena = canUseCorralArenaFlow();
+  $('#record-type-selector').hidden = !canUseCorralArena;
+  const corralArenaOption = $('#record-type').querySelector('option[value="corral_arena"]');
+  corralArenaOption.hidden = !canUseCorralArena;
+  corralArenaOption.disabled = !canUseCorralArena;
+  if (!canUseCorralArena && $('#record-type').value === 'corral_arena') $('#record-type').value = 'vehicle';
   const corralArena = isCorralArenaLoad();
   $('#vehicle-load-fields').hidden = corralArena;
   $('#corral-arena-fields').hidden = !corralArena;
@@ -1223,6 +1230,7 @@ function setAdminInterface(authenticated, role = null) {
   $('#units-link').hidden = !authenticated;
   $('#login-button').hidden = true;
   $('#logout-button').hidden = !authenticated;
+  updateRecordTypeFields();
 }
 function openLoginDialog() {
   $('#login-error').textContent = '';

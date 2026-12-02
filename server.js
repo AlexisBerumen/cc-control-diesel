@@ -951,11 +951,13 @@ async function handleApi(request, response, url) {
   }
   if (url.pathname === '/api/records' && request.method === 'POST') {
     const body = await readJson(request);
+    const session = await getSession(request);
     const id = cleanText(body.id, 80) || crypto.randomUUID(), recordType = cleanText(body.recordType, 30) === 'corral_arena' ? 'corral_arena' : 'vehicle', gallons = Number(body.gallons), amount = body.amount === null || body.amount === '' || body.amount === undefined ? null : Number(body.amount);
     const isCorralArena = recordType === 'corral_arena', odometer = isCorralArena ? null : Number(body.odometer), corralArenaCode = cleanText(body.corralArenaCode, 60), comments = cleanText(body.comments, 500);
     const driverId = cleanText(body.driverId, 100), corralArenaResponsible = cleanText(body.driverName, 120), fuelSource = cleanText(body.fuelSource, 20).toLowerCase(), pilotLocation = cleanText(body.station, 120), ticketFile = cleanText(body.ticketFile, 180), odometerFile = cleanText(body.odometerFile, 180), ticketUrl = cleanText(body.ticketUrl, 1_000), odometerUrl = cleanText(body.odometerUrl, 1_000);
     const tankLocation = fuelSource === 'hobbs' ? 'Hobbs' : fuelSource === 'orla' ? 'Orla' : null;
     const station = fuelSource === 'pilot' ? pilotLocation : tankLocation;
+    if (isCorralArena && !['admin', 'corral_arena'].includes(session?.role)) { sendJson(response, 403, { error: 'Solo el rol de Corral Arena puede registrar cargas de bidón.' }); return true; }
     if ((!isCorralArena && (!cleanText(body.unitId, 80) || !Number.isInteger(odometer) || odometer <= 0 || !driverId || !odometerFile || !isCloudinaryEvidenceUrl(odometerUrl))) || (isCorralArena && (!corralArenaCode || !corralArenaResponsible || !tankLocation)) || !Number.isFinite(gallons) || gallons <= 0 || gallons > maxGallonsPerLoad || !['hobbs', 'orla', 'pilot'].includes(fuelSource) || !station || (amount !== null && (!Number.isFinite(amount) || amount <= 0)) || (fuelSource === 'pilot' && amount === null) || !ticketFile || !isCloudinaryEvidenceUrl(ticketUrl)) { sendJson(response, 400, { error: `Datos de carga incompletos o no válidos. Pilot requiere ubicación e importe; Bidón Corral Arena requiere código, responsable y Hobbs u Orla. Máximo: ${maxGallonsPerLoad} galones.` }); return true; }
     let unit = null, driver = null, odometerReference = 0, odometerDifference = 0, odometerWarning = false;
     if (!isCorralArena) {
