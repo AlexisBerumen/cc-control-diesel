@@ -1321,6 +1321,7 @@ function pagePermissions() {
   };
 }
 function applyPageRoute() {
+  closeNavigationMenu();
   const permissions = pagePermissions();
   const requested = decodeURIComponent(location.hash.replace(/^#/, ''));
   const activePage = isAdmin && permissions[requested]
@@ -1334,6 +1335,21 @@ function applyPageRoute() {
   if (activePage) window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', applyPageRoute);
+function closeNavigationMenu() {
+  const topbar = document.querySelector('.topbar');
+  const button = $('#nav-menu-button');
+  if (!topbar || !button) return;
+  topbar.classList.remove('menu-open');
+  button.setAttribute('aria-expanded', 'false');
+  button.setAttribute('aria-label', 'Abrir menú de navegación');
+}
+$('#nav-menu-button').addEventListener('click', () => {
+  const topbar = document.querySelector('.topbar');
+  const isOpen = topbar.classList.toggle('menu-open');
+  $('#nav-menu-button').setAttribute('aria-expanded', String(isOpen));
+  $('#nav-menu-button').setAttribute('aria-label', isOpen ? 'Cerrar menú de navegación' : 'Abrir menú de navegación');
+});
+document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeNavigationMenu(); });
 
 function setAdminInterface(authenticated, role = null, passwordChangeRequired = false) {
   isAdmin = authenticated;
@@ -1361,6 +1377,7 @@ function setAdminInterface(authenticated, role = null, passwordChangeRequired = 
   $('#personnel-control-link').hidden = !canControlPersonnel;
   $('#units-link').hidden = !canViewUnits;
   $('#users-link').hidden = !canManageUsers;
+  $('#nav-menu-button').hidden = !authenticated;
   $('#login-button').hidden = true;
   $('#logout-button').hidden = !authenticated;
   updateRecordTypeFields();
