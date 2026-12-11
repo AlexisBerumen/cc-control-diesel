@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Plan de implementación — C&amp;C Diesel App</title>
+  <style>
+    @page { size: letter; margin: 15mm 16mm 16mm; }
+    :root { --navy:#101d52; --blue:#1d3487; --red:#dc2638; --ink:#17254a; --muted:#617096; --line:#d9e1f1; --soft:#f5f7fd; --green:#0e7951; --amber:#9a6500; }
+    * { box-sizing:border-box; }
+    body { margin:0; color:var(--ink); font:10.2pt/1.48 Arial, Helvetica, sans-serif; }
+    h1,h2,h3 { font-family:Arial, Helvetica, sans-serif; color:var(--navy); }
+    h1 { max-width:600px; margin:12px 0 8px; font-size:29pt; line-height:1.04; letter-spacing:-.7px; }
+    h2 { margin:24px 0 9px; padding-bottom:7px; border-bottom:2px solid var(--blue); font-size:16pt; }
+    h3 { margin:15px 0 6px; font-size:11.5pt; }
+    p { margin:7px 0; }
+    ul,ol { margin:7px 0 10px; padding-left:21px; }
+    li { margin:3px 0; }
+    .cover { min-height:244mm; display:flex; flex-direction:column; justify-content:space-between; padding:7mm 2mm 2mm; }
+    .top-line { width:100%; height:6px; background:linear-gradient(90deg,var(--red) 0 25%,var(--blue) 25% 100%); }
+    .brand { display:flex; align-items:center; gap:15px; margin-top:20px; }
+    .brand img { width:96px; height:66px; object-fit:contain; border-radius:8px; }
+    .brand-name { color:var(--blue); font-size:12pt; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
+    .eyebrow { margin:0; color:var(--red); font-size:9pt; font-weight:700; letter-spacing:.15em; text-transform:uppercase; }
+    .subtitle { max-width:590px; color:var(--muted); font-size:14pt; line-height:1.45; }
+    .recipient { margin-top:36px; padding:18px 20px; border-left:5px solid var(--red); border-radius:0 10px 10px 0; background:var(--soft); }
+    .recipient strong { display:block; margin-bottom:3px; color:var(--navy); font-size:11pt; }
+    .cover-footer { display:flex; justify-content:space-between; gap:18px; padding-top:14px; border-top:1px solid var(--line); color:var(--muted); font-size:9pt; }
+    .page { break-before:page; }
+    .lead { color:#40577e; font-size:11.2pt; }
+    .callout { margin:14px 0; padding:14px 16px; border:1px solid #c7d6f3; border-radius:10px; background:#f7f9ff; }
+    .callout strong { color:var(--blue); }
+    .rule { margin:11px 0; padding:11px 13px; border-left:4px solid var(--red); background:#fff5f6; color:#61202b; font-weight:700; }
+    .note { margin:12px 0; padding:11px 13px; border-left:4px solid #d59711; background:#fff8e6; color:#724f00; }
+    .success { margin:12px 0; padding:11px 13px; border-left:4px solid var(--green); background:#effaf4; color:#155d42; }
+    table { width:100%; border-collapse:collapse; margin:9px 0 14px; font-size:9.1pt; }
+    th { padding:9px 8px; background:#eaf0ff; color:#29478e; text-align:left; font-size:8.3pt; letter-spacing:.05em; text-transform:uppercase; }
+    td { padding:8px; border-bottom:1px solid var(--line); vertical-align:top; }
+    tr:nth-child(even) td { background:#fbfcff; }
+    .timeline td:first-child { width:19%; font-weight:700; color:var(--blue); }
+    .timeline td:nth-child(2) { width:20%; }
+    .roles td:first-child { width:24%; font-weight:700; color:var(--navy); }
+    .checklist { columns:2; column-gap:32px; }
+    .checklist li { break-inside:avoid; }
+    .small { color:var(--muted); font-size:8.6pt; }
+    .signature { display:grid; grid-template-columns:1fr 1fr; gap:42px; margin-top:32px; }
+    .signature div { padding-top:30px; border-bottom:1px solid #8490ae; color:var(--muted); font-size:9pt; }
+    .footer { margin-top:18px; padding-top:8px; border-top:1px solid var(--line); color:var(--muted); font-size:8pt; }
+    @media print { .page { break-before:page; } h2,h3 { break-after:avoid; } table, .callout, .rule, .note, .success { break-inside:avoid; } }
+  </style>
+</head>
+<body>
+  <section class="cover">
+    <div>
+      <div class="top-line"></div>
+      <div class="brand">
+        <img src="assets/logo-cc-transport.png" alt="C&amp;C Transport" />
+        <div class="brand-name">C&amp;C Transport LLC</div>
+      </div>
+      <p class="eyebrow">Propuesta operativa</p>
+      <h1>Plan de implementación<br />C&amp;C Diesel App</h1>
+      <p class="subtitle">Puesta en marcha integral para el control de compras, existencias y cargas de diésel en Hobbs, Orla, Pilot y las excepciones de Corral Arena.</p>
+      <div class="recipient">
+        <strong>Documento de planeación operativa</strong>
+        Propuesta para alinear responsables, accesos, comunicación y la operación de arranque de la plataforma.
+      </div>
+    </div>
+    <div class="cover-footer">
+      <span><strong>Versión:</strong> Propuesta inicial</span>
+      <span><strong>Inicio previsto:</strong> Enero de 2027, sujeto a la próxima reposición programada</span>
+      <span><strong>Fecha:</strong> Diciembre de 2026</span>
+    </div>
+  </section>
+
+  <section class="page">
+    <p class="eyebrow">1. Contexto y objetivo</p>
+    <h2>Propósito del plan</h2>
+    <p class="lead">C&amp;C Diesel App centraliza el registro de cargas, evidencias, compras de diésel, saldos por bomba, asignaciones de chofer y consulta operativa vinculada con Motive.</p>
+    <p>El objetivo de la implementación es establecer una fuente oficial de control desde una fecha y hora de corte, reduciendo registros dispersos, diferencias de inventario y falta de trazabilidad en las cargas de diésel.</p>
+
+    <div class="rule">A partir de la fecha de puesta en marcha, C&amp;C Diesel App será el registro oficial de las cargas y compras de diésel. No se operará un registro paralelo por ubicación, chofer o responsable.</div>
+
+    <h3>Alcance de esta etapa</h3>
+    <ul>
+      <li>Registro de cargas desde las bombas de <strong>Hobbs</strong> y <strong>Orla</strong>, con descuento automático del saldo de cada ubicación.</li>
+      <li>Registro de cargas <strong>Pilot</strong>, solicitando ubicación e importe obligatorio.</li>
+      <li>Registro de compras para reabastecer Hobbs y Orla, con galones y factura como evidencia.</li>
+      <li>Registro excepcional de bidones para <strong>Corral Arena</strong>, disponible solo para el rol autorizado.</li>
+      <li>Validación de unidad, chofer, odómetro, límite de galones, advertencias y fotografías de respaldo.</li>
+      <li>Consulta de registros, exportación a Excel, conciliación con lecturas de Motive y bitácoras operativas.</li>
+      <li>Acceso por usuario, contraseña y rol de trabajo.</li>
+    </ul>
+
+    <h3>Principio de arranque</h3>
+    <p>No se recomienda esperar a que las bombas queden totalmente vacías, ya que eso puede comprometer la operación. El arranque se hará durante una <strong>reposición programada de diésel</strong>, mediante un saldo de apertura documentado para cada bomba y el registro de la compra recibida.</p>
+
+    <div class="note"><strong>Importante:</strong> las bombas no cuentan con sensores de inventario. Por ello, el saldo inicial se confirmará con la información disponible en operación (último registro, ticket, factura, lectura o revisión del responsable). Si existe una diferencia posterior, se documentará como ajuste autorizado, sin ocultar el motivo.</div>
+  </section>
+
+  <section class="page">
+    <p class="eyebrow">2. Estrategia de puesta en marcha</p>
+    <h2>Corte operativo y activación total</h2>
+    <p>La plataforma se habilitará para todos los usuarios el mismo día. No habrá un piloto limitado a ciertos choferes, porque mantener dos formas de captura generaría desfases en las cargas y en el saldo de las bombas.</p>
+
+    <h3>Momento recomendado</h3>
+    <div class="callout"><strong>Fecha ideal:</strong> el día de una compra o reposición programada para Hobbs y/o Orla, al inicio de una jornada y en una franja con baja demanda de carga. De preferencia, la fecha se confirma con al menos una semana de anticipación.</div>
+
+    <h3>Secuencia del día de corte</h3>
+    <ol>
+      <li><strong>Comunicar la hora de corte.</strong> Informar a choferes, dispatchers, supervisores y responsables de bombas que, durante una ventana breve, no deberán realizar cargas.</li>
+      <li><strong>Cerrar el registro anterior.</strong> Identificar la última carga previa al corte y conservar su evidencia o ticket disponible.</li>
+      <li><strong>Definir saldo de apertura.</strong> Registrar para Hobbs y Orla el saldo inicial confirmado o provisional documentado, con responsable y explicación.</li>
+      <li><strong>Registrar la compra recibida.</strong> Capturar ubicación, galones, factura y responsable de la reposición.</li>
+      <li><strong>Validar los saldos resultantes.</strong> Confirmar que la app muestre el saldo esperado: saldo de apertura + compra recibida.</li>
+      <li><strong>Habilitar la operación.</strong> A partir de la hora de corte, toda carga se captura exclusivamente en C&amp;C Diesel App.</li>
+      <li><strong>Supervisar el primer turno.</strong> El equipo responsable acompaña los primeros registros para resolver incidencias de acceso, unidad, chofer o evidencia.</li>
+    </ol>
+
+    <div class="success"><strong>Resultado esperado:</strong> cada ubicación inicia con un saldo identificado, cada compra incrementa ese saldo y cada carga registrada lo descuenta. La exactitud se fortalece conforme se registra la operación completa a partir del corte.</div>
+
+    <h3>Regla para incidencias durante el corte</h3>
+    <p>Si una carga urgente ocurre durante la ventana de corte o existe una falla de conectividad, el responsable conservará los datos mínimos y la evidencia (hora, unidad, chofer, galones, ubicación y foto). El registro se capturará en la aplicación el mismo día, identificado como incidencia para no perder trazabilidad.</p>
+  </section>
+
+  <section class="page">
+    <p class="eyebrow">3. Calendarización propuesta</p>
+    <h2>Ruta de implementación</h2>
+    <table class="timeline">
+      <thead><tr><th>Periodo</th><th>Responsables principales</th><th>Actividades</th><th>Entregable / decisión</th></tr></thead>
+      <tbody>
+        <tr><td>Semana -2</td><td>Administración, RH, Operación</td><td>Revisar listas recibidas de choferes, unidades, supervisores, dispatchers y responsables. Identificar altas, bajas, duplicados y datos pendientes.</td><td>Lista maestra validada para crear accesos y relacionar personas con su información operativa.</td></tr>
+        <tr><td>Semana -1</td><td>Administración de la app, responsables de Hobbs y Orla</td><td>Configurar usuarios y roles, confirmar unidades/choferes sincronizados desde Motive, revisar permisos y realizar pruebas internas con datos de prueba.</td><td>Plataforma lista y fecha/hora de corte confirmada.</td></tr>
+        <tr><td>3–5 días antes</td><td>RH, Supervisores, Dispatchers</td><td>Comunicar la nueva regla de registro, entregar usuarios/contraseñas y confirmar responsables por ubicación.</td><td>Usuarios notificados y responsables asignados.</td></tr>
+        <tr><td>Día 0: hora de corte</td><td>Responsables de bomba, Administración</td><td>Registrar saldo de apertura, compra/reabastecimiento, factura y hora de inicio. Validar saldo mostrado en la app.</td><td>Inventario digital inicializado y operación habilitada.</td></tr>
+        <tr><td>Días 1–5</td><td>Operación, Administración</td><td>Seguimiento diario de cargas, compras, evidencias, alertas de odómetro y saldos por bomba. Corregir accesos o catálogos faltantes.</td><td>Incidencias registradas y resueltas o asignadas.</td></tr>
+        <tr><td>Semana 2</td><td>Administración, RH, Operación</td><td>Revisar resultados, ajustes documentados, cuentas inactivas, uso de Pilot y reportes. Definir mejoras de estabilización.</td><td>Reporte de cierre inicial y plan de mejoras.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Condición para confirmar la fecha</h3>
+    <p>La fecha se confirma cuando Operación identifique la próxima reposición de diésel y designe un responsable de Hobbs y otro de Orla para validar el saldo de apertura. Esta coordinación debe cerrarse, idealmente, una semana antes del arranque.</p>
+
+    <div class="note"><strong>No se considera piloto parcial:</strong> la plataforma entrará en operación total. Las pruebas internas previas usarán datos de prueba que se eliminarán antes de la hora oficial de corte.</div>
+  </section>
+
+  <section class="page">
+    <p class="eyebrow">4. Responsables y controles</p>
+    <h2>Participación por rol</h2>
+    <table class="roles">
+      <thead><tr><th>Rol</th><th>Responsabilidad durante la implementación</th></tr></thead>
+      <tbody>
+        <tr><td>Administración de C&amp;C Diesel App</td><td>Configurar la plataforma, usuarios, permisos y saldos iniciales; atender incidencias; revisar bitácoras, inventario y conciliación.</td></tr>
+        <tr><td>Administración de personal</td><td>Validar listas de personal, comunicar altas/bajas, apoyar la entrega de accesos y mantener actualizada la información de movimientos de choferes.</td></tr>
+        <tr><td>Supervisor</td><td>Reportar semanalmente cambios de personal, asignaciones, reemplazos, bajas y periodos de <em>Time Off</em>.</td></tr>
+        <tr><td>Dispatcher</td><td>Consultar unidades y actualizar/asentar la asignación de chofer a unidad conforme a la operación autorizada.</td></tr>
+        <tr><td>Responsable Hobbs / Orla</td><td>Registrar compras de diésel, adjuntar factura, confirmar saldo de apertura y reportar ajustes o incidencias de bomba documentados.</td></tr>
+        <tr><td>Chofer</td><td>Registrar su carga, seleccionar unidad y nombre, capturar odómetro/galones/origen y adjuntar evidencias legibles.</td></tr>
+        <tr><td>Corral Arena autorizado</td><td>Registrar cargas de bidón con código, responsable, galones y comentario de excepción cuando corresponda.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Controles operativos desde el arranque</h3>
+    <div class="checklist">
+      <ul>
+        <li>Acceso obligatorio con usuario y contraseña.</li>
+        <li>Contraseña temporal obligatoria de cambiar al primer acceso.</li>
+        <li>Registro de unidad y chofer con catálogos sincronizados desde Motive.</li>
+        <li>Dos evidencias de carga: bomba/ticket y odómetro.</li>
+        <li>Advertencias por diferencias inusuales de odómetro.</li>
+        <li>Límite máximo de galones por carga.</li>
+        <li>Importe y ubicación obligatorios para Pilot.</li>
+        <li>Factura obligatoria para compras de inventario.</li>
+        <li>Bitácora de compras, ajustes, asignaciones y reportes.</li>
+        <li>Exportación de registros y evidencias en Excel.</li>
+        <li>Respaldo administrativo descargable.</li>
+        <li>Sincronización periódica de unidades y choferes desde Motive.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="page">
+    <p class="eyebrow">5. Seguimiento, riesgos y aprobación</p>
+    <h2>Estabilización durante la operación</h2>
+    <p>La primera y segunda semana serán de acompañamiento operativo, no de operación paralela. Se revisarán diariamente los registros para corregir configuraciones, completar catálogos y documentar cualquier ajuste de inventario con motivo y responsable.</p>
+
+    <h3>Indicadores de seguimiento inicial</h3>
+    <table>
+      <thead><tr><th>Indicador</th><th>Revisión</th><th>Objetivo</th></tr></thead>
+      <tbody>
+        <tr><td>Cargas capturadas con evidencia completa</td><td>Diaria</td><td>Confirmar que la operación se registre exclusivamente en la plataforma.</td></tr>
+        <tr><td>Compras registradas con factura</td><td>Por cada reposición</td><td>Mantener trazabilidad del incremento de inventario.</td></tr>
+        <tr><td>Alertas de odómetro y galones</td><td>Diaria</td><td>Validar excepciones antes de que afecten reportes o conciliación.</td></tr>
+        <tr><td>Saldos por bomba</td><td>Diaria durante las primeras 2 semanas</td><td>Detectar diferencias y documentar ajustes autorizados.</td></tr>
+        <tr><td>Usuarios/choferes activos</td><td>Semanal</td><td>Evitar que altas o bajas de personal queden sin aviso o sin control.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Riesgos previstos y respuesta</h3>
+    <table>
+      <thead><tr><th>Riesgo</th><th>Respuesta acordada</th></tr></thead>
+      <tbody>
+        <tr><td>Saldo inicial no exacto por falta de sensores</td><td>Registrar el mejor saldo de apertura disponible, conservar evidencia y documentar cualquier ajuste posterior con responsable y motivo.</td></tr>
+        <tr><td>Chofer o unidad aún no aparece</td><td>El usuario contacta soporte; Administración valida listas/Motive y realiza el alta o sincronización correspondiente.</td></tr>
+        <tr><td>Falla de conexión durante una carga</td><td>Conservar datos y fotografías; registrar la incidencia en la app el mismo día al recuperar conexión.</td></tr>
+        <tr><td>Cambio de chofer o unidad</td><td>Dispatcher/Supervisor registra el movimiento en la bitácora correspondiente para mantener trazabilidad.</td></tr>
+        <tr><td>Uso excepcional de bidón o Pilot</td><td>Utilizar el flujo específico y obligar la justificación, ubicación o importe según corresponda.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Pendientes posteriores a esta etapa</h3>
+    <ul>
+      <li>Conteo físico automatizado de combustible: permanece pendiente debido a que las bombas no cuentan con sensores de nivel.</li>
+      <li>Alertas externas por WhatsApp o correo: pendiente para una fase posterior.</li>
+      <li>Mejoras derivadas de la operación real, una vez estabilizados los registros y saldos iniciales.</li>
+    </ul>
+
+    <div class="callout"><strong>Próximo acuerdo requerido:</strong> confirmar el enfoque de puesta en marcha integral, designar responsables de Hobbs y Orla, validar listas de personal y coordinar la fecha de corte con la próxima reposición de diésel.</div>
+    <p class="footer">C&amp;C Transport LLC · Plan de implementación de C&amp;C Diesel App · Documento de propuesta interna</p>
+  </section>
+</body>
+</html>
