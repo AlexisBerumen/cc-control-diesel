@@ -20,6 +20,7 @@
         <span>Transport<br /><small>Control de diésel</small></span>
       </a>
       <nav aria-label="Navegación principal">
+        <a id="dashboard-link" href="#panel" hidden>Panel</a>
         <a id="register-link" class="active" href="#registro" hidden>Registrar carga</a>
         <a id="records-link" href="#registros" hidden>Registros</a>
         <a id="reconciliation-link" href="#conciliacion" hidden>Conciliación</a>
@@ -55,6 +56,17 @@
     </section>
 
     <main id="app-content" hidden>
+      <section id="panel" class="card dashboard-card" hidden>
+        <div class="records-heading"><div><p class="eyebrow">Operación diaria</p><h1>Panel de control</h1><p class="muted">Resumen para detectar pendientes antes de que afecten la operación.</p></div><a class="secondary-button backup-button" href="/api/admin/backup.json">Descargar respaldo</a></div>
+        <div id="dashboard-summary" class="dashboard-summary" aria-live="polite"><p class="muted">Cargando indicadores...</p></div>
+        <div class="dashboard-grid">
+          <article class="dashboard-panel"><h2>Existencia por bomba</h2><div id="dashboard-tanks" class="dashboard-tanks"></div></article>
+          <article class="dashboard-panel"><h2>Alertas de odómetro</h2><div id="dashboard-odometer-alerts" class="dashboard-list"></div></article>
+          <article class="dashboard-panel"><h2>Cuentas por revisar</h2><p class="field-help">Cuentas activas relacionadas con un chofer inactivo o no localizado en Motive.</p><div id="dashboard-account-alerts" class="dashboard-list"></div></article>
+          <article class="dashboard-panel"><h2>Sincronización Motive</h2><div id="dashboard-motive-status" class="dashboard-list"></div></article>
+        </div>
+        <p class="backup-note">El respaldo descarga los datos operativos y enlaces de evidencias. No incluye contraseñas, sesiones ni credenciales de Motive.</p>
+      </section>
       <section id="registro" class="app-view">
         <div class="page-heading">
           <div>
@@ -500,6 +512,17 @@
         <button id="login-submit" class="primary-button" type="submit">Iniciar sesión</button>
       </form>
       <p class="login-security-note">Tu sesión es privada y vence automáticamente por seguridad.</p>
+    </dialog>
+    <dialog id="change-password-dialog" class="confirmation-dialog login-dialog password-change-dialog">
+      <div class="login-dialog-heading"><span class="login-lock" aria-hidden="true">✓</span><div><p class="eyebrow">Primer acceso</p><h2>Actualiza tu contraseña</h2></div></div>
+      <p class="muted">Por seguridad, cambia la contraseña temporal antes de entrar a la plataforma.</p>
+      <form id="change-password-form" class="login-form">
+        <div><label for="current-password">Contraseña temporal</label><input id="current-password" type="password" autocomplete="current-password" required /></div>
+        <div><label for="new-password">Nueva contraseña</label><input id="new-password" type="password" minlength="8" autocomplete="new-password" placeholder="Mínimo 8 caracteres" required /></div>
+        <div><label for="new-password-confirmation">Confirmar nueva contraseña</label><input id="new-password-confirmation" type="password" minlength="8" autocomplete="new-password" required /></div>
+        <p id="change-password-error" class="error" role="alert"></p>
+        <button id="change-password-submit" class="primary-button" type="submit">Guardar nueva contraseña</button>
+      </form>
     </dialog>
     <div id="toast" class="toast" role="status"></div>
     <script src="app.js"></script>

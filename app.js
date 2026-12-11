@@ -31,6 +31,8 @@ let fuelInventoryMovements = [];
 let personnelReports = [];
 let personnelDraftItems = [];
 let appUsers = [];
+let dashboardData = null;
+let mustChangePassword = false;
 let personnelSelectedDriver = null;
 let personnelSelectedUnit = null;
 let unitCatalogPage = 1;
@@ -93,7 +95,7 @@ function renderFuelInventory() {
 function renderFuelPurchases() {
   const body = $('#fuel-purchases-body');
   body.innerHTML = fuelPurchases.length
-    ? fuelPurchases.map((purchase) => `<tr><td>${new Date(purchase.createdAt).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' })}</td><td><strong>${esc(purchase.tankLocation)}</strong></td><td>${number(purchase.gallons)} gal</td><td><a class="evidence-link" href="${esc(purchase.invoiceUrl)}" target="_blank" rel="noopener">Factura (clic aquí)</a></td><td>${esc(purchase.recordedByEmail || 'Sesión autorizada')}</td></tr>`).join('')
+    ? fuelPurchases.map((purchase) => `<tr><td>${new Date(purchase.createdAt).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' })}</td><td><strong>${esc(purchase.tankLocation)}</strong></td><td>${number(purchase.gallons)} gal</td><td><a class="evidence-link" href="${esc(purchase.invoiceUrl)}" target="_blank" rel="noopener">Factura (clic aquí)</a></td><td>${esc(purchase.recordedBy || 'Sesión autorizada')}</td></tr>`).join('')
     : '<tr class="empty"><td colspan="5">Aún no hay compras registradas.</td></tr>';
 }
 function movementLabel(type) {
@@ -143,7 +145,11 @@ function renderUserDriverOptions() {
 function renderUsers() {
   const body = $('#users-body');
   if (!body) return;
-  body.innerHTML = appUsers.length ? appUsers.map((user) => `<tr><td><strong>${esc(user.fullName)}</strong><br><small>Usuario: ${esc(user.username || 'Sin asignar')}</small></td><td>${esc(roleLabel(user.role))}</td><td>${esc(user.linkedDriverName || 'No aplica')}</td><td><span class="status">${user.active ? 'Activo' : 'Inactivo'}</span></td><td>${user.role === 'admin' && user.active ? 'Protegido' : `<button class="secondary-button" type="button" data-toggle-user="${esc(user.id)}">${user.active ? 'Desactivar' : 'Activar'}</button>`}</td></tr>`).join('') : '<tr class="empty"><td colspan="5">Aún no hay usuarios.</td></tr>';
+  body.innerHTML = appUsers.length ? appUsers.map((user) => {
+    const accountNotice = user.active && user.linkedDriverId && user.linkedDriverActive === false ? '<br><small class="user-attention">Chofer inactivo en Motive: revisar cuenta.</small>' : '';
+    const temporaryNotice = user.active && user.mustChangePassword ? '<br><small class="user-attention">Pendiente: cambiar contraseña temporal.</small>' : '';
+    return `<tr><td><strong>${esc(user.fullName)}</strong><br><small>Usuario: ${esc(user.username || 'Sin asignar')}</small>${temporaryNotice}</td><td>${esc(roleLabel(user.role))}</td><td>${esc(user.linkedDriverName || 'No aplica')}${accountNotice}</td><td><span class="status">${user.active ? 'Activo' : 'Inactivo'}</span></td><td>${user.role === 'admin' && user.active ? 'Protegido' : `<button class="secondary-button" type="button" data-toggle-user="${esc(user.id)}">${user.active ? 'Desactivar' : 'Activar'}</button>`}</td></tr>`;
+  }).join('') : '<tr class="empty"><td colspan="5">Aún no hay usuarios.</td></tr>';
 }
 async function loadUsers() {
   const response = await fetch('/api/users');
@@ -151,6 +157,32 @@ async function loadUsers() {
   if (!response.ok) throw new Error(data.error || 'No fue posible consultar los usuarios.');
   appUsers = data;
   renderUsers();
+}
+function dashboardTankLevel(tank) {
+  const balance = Number(tank.balanceGallons || 0), minimum = Number(tank.minimumGallons || 0);
+  return balance <= 0 ? 'critical' : balance <= minimum ? 'warning' : 'okay';
+}
+function dashboardDate(value) { return value ? new Date(value).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' }) : 'Sin sincronización registrada'; }
+function renderDashboard() {
+  const data = dashboardData;
+  if (!data) return;
+  const tanks = data.tanks || [], warningLoads = data.warningLoads || [], accounts = data.accountsToReview || [];
+  $('#dashboard-summary').innerHTML = [
+    ['Cargas hoy', `${number(data.today?.loads || 0)}`, `${number(data.today?.gallons || 0)} gal registrados`],
+    ['Odómetros por revisar', `${warningLoads.length}`, warningLoads.length ? 'Requieren validación' : 'Sin alertas pendientes'],
+    ['Cuentas por revisar', `${accounts.length}`, accounts.length ? 'Chofer inactivo o no localizado' : 'Todas las cuentas relacionadas están vigentes']
+  ].map(([label, value, detail], index) => `<article class="dashboard-stat${index && Number(value) ? ' warning' : ''}"><span>${label}</span><strong>${value}</strong><small>${detail}</small></article>`).join('');
+  $('#dashboard-tanks').innerHTML = tanks.length ? tanks.map((tank) => `<div class="dashboard-tank ${dashboardTankLevel(tank)}"><strong>${esc(tank.location)}</strong><b>${number(tank.balanceGallons)} gal</b><small>Mínimo: ${number(tank.minimumGallons)} gal</small></div>`).join('') : '<p class="dashboard-empty">Sin información de bombas.</p>';
+  $('#dashboard-odometer-alerts').innerHTML = warningLoads.length ? warningLoads.map((record) => `<div class="dashboard-list-item"><strong>${esc(record.folio)} · Unidad ${esc(record.unitNumber)}</strong><small>${esc(record.driverName)} · +${number(record.odometerDifference)} mi vs. referencia</small></div>`).join('') : '<p class="dashboard-empty">No hay odómetros con advertencia.</p>';
+  $('#dashboard-account-alerts').innerHTML = accounts.length ? accounts.map((account) => `<div class="dashboard-list-item"><strong>${esc(account.fullName)}</strong><small>Usuario: ${esc(account.username)} · Chofer: ${esc(account.driverName || 'No localizado')}</small></div>`).join('') : '<p class="dashboard-empty">No hay cuentas que requieran revisión.</p>';
+  $('#dashboard-motive-status').innerHTML = `<div class="dashboard-list-item"><strong>${data.motive?.connectedAt ? 'Motive conectado' : 'Motive no conectado'}</strong><small>Última sincronización: ${dashboardDate(data.motive?.lastSyncedAt)}</small></div>`;
+}
+async function loadDashboard() {
+  const response = await fetch('/api/admin/dashboard');
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'No fue posible cargar el panel.');
+  dashboardData = data;
+  renderDashboard();
 }
 function lastOdometer(unitId) {
   const recordOdometer = records.filter(r => r.unitId === unitId).sort((a, b) => b.odometer - a.odometer)[0]?.odometer || 0;
@@ -322,7 +354,7 @@ function assignmentActorLabel(role) { return role === 'admin' ? 'Administradora'
 function renderDriverAssignmentLog() {
   const body = $('#driver-assignment-log-body');
   body.innerHTML = driverAssignmentLog.length
-    ? driverAssignmentLog.map((entry) => `<tr><td>${new Date(entry.createdAt).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' })}</td><td><strong>${esc(entry.unitNumber)}</strong></td><td>${esc(entry.previousDriverName || 'Sin asignación')}</td><td><strong>${esc(entry.newDriverName)}</strong></td><td>${esc(entry.actorEmail || assignmentActorLabel(entry.actorRole))}</td><td>${assignmentLogStatus(entry.status)}<br><small>${esc(entry.message)}</small></td></tr>`).join('')
+    ? driverAssignmentLog.map((entry) => `<tr><td>${new Date(entry.createdAt).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' })}</td><td><strong>${esc(entry.unitNumber)}</strong></td><td>${esc(entry.previousDriverName || 'Sin asignación')}</td><td><strong>${esc(entry.newDriverName)}</strong></td><td>${esc(entry.actorName || assignmentActorLabel(entry.actorRole))}</td><td>${assignmentLogStatus(entry.status)}<br><small>${esc(entry.message)}</small></td></tr>`).join('')
     : '<tr class="empty"><td colspan="6">Aún no hay asignaciones registradas.</td></tr>';
 }
 async function loadDriverAssignmentLog() {
@@ -346,10 +378,10 @@ function groupPersonnelReports(reports) {
   const batches = new Map();
   reports.forEach((report) => {
     const key = report.batchId || report.id;
-    const batch = batches.get(key) || { id: key, reports: [], createdAt: report.createdAt, reportedByEmail: report.reportedByEmail || '' };
+    const batch = batches.get(key) || { id: key, reports: [], createdAt: report.createdAt, reportedBy: report.reportedBy || report.reportedByEmail || '' };
     batch.reports.push(report);
     if (new Date(report.createdAt) > new Date(batch.createdAt)) batch.createdAt = report.createdAt;
-    if (!batch.reportedByEmail && report.reportedByEmail) batch.reportedByEmail = report.reportedByEmail;
+    if (!batch.reportedBy && (report.reportedBy || report.reportedByEmail)) batch.reportedBy = report.reportedBy || report.reportedByEmail;
     batches.set(key, batch);
   });
   return [...batches.values()].map((batch) => {
@@ -403,7 +435,7 @@ function renderPersonnelControl() {
       <td>${new Date(batch.createdAt).toLocaleDateString('es-MX', { dateStyle: 'medium' })}<br><small>Enviado: ${new Date(batch.createdAt).toLocaleString('es-MX', { timeStyle: 'short' })}</small></td>
       <td><strong>${number(batch.reports.length)} movimiento${batch.reports.length === 1 ? '' : 's'}</strong><br><small>Reporte semanal acumulado</small></td>
       <td><details class="personnel-batch-details"><summary>Ver lista de choferes</summary><ul>${batch.reports.map((report) => `<li><strong>${esc(report.driverName)}</strong>${report.unitNumber ? ` · Unidad ${esc(report.unitNumber)}` : ''}<br><small>${esc(personnelMovementLabel(report.movementType))} · ${esc(report.reason)}</small></li>`).join('')}</ul></details></td>
-      <td>${esc(batch.reportedByEmail || 'Personal autorizado')}</td>
+      <td>${esc(batch.reportedBy || 'Personal autorizado')}</td>
       <td>${personnelStatusBadge(batch.status)}${userRole === 'admin' ? `<br><select class="personnel-status-select" data-personnel-batch-id="${esc(batch.id)}" aria-label="Actualizar estado del reporte semanal"><option value="pending"${batch.status === 'pending' ? ' selected' : ''}>Pendiente</option><option value="reviewed"${batch.status === 'reviewed' ? ' selected' : ''}>Revisado</option><option value="approved"${batch.status === 'approved' ? ' selected' : ''}>Aprobar reporte</option></select>` : ''}</td>
     </tr>`).join('')
     : '<tr class="empty"><td colspan="5">No hay reportes semanales que coincidan con los filtros.</td></tr>';
@@ -1274,9 +1306,10 @@ $('#users-body').addEventListener('click', async (event) => {
   finally { button.disabled = false; }
 });
 
-const appPageIds = ['registro', 'registros', 'conciliacion', 'inventario-diesel', 'asignar-chofer', 'control-personal', 'unidades', 'usuarios'];
+const appPageIds = ['panel', 'registro', 'registros', 'conciliacion', 'inventario-diesel', 'asignar-chofer', 'control-personal', 'unidades', 'usuarios'];
 function pagePermissions() {
   return {
+    panel: hasRole('admin'),
     registro: hasRole('admin', 'driver', 'corral_arena'),
     registros: hasRole('admin', 'driver', 'corral_arena', 'reconciliation'),
     conciliacion: hasRole('admin', 'reconciliation'),
@@ -1302,9 +1335,10 @@ function applyPageRoute() {
 }
 window.addEventListener('hashchange', applyPageRoute);
 
-function setAdminInterface(authenticated, role = null) {
+function setAdminInterface(authenticated, role = null, passwordChangeRequired = false) {
   isAdmin = authenticated;
   userRole = authenticated ? role : null;
+  mustChangePassword = authenticated && passwordChangeRequired;
   const canRegister = hasRole('admin', 'driver', 'corral_arena');
   const canViewRecords = hasRole('admin', 'driver', 'corral_arena', 'reconciliation');
   const canReconcile = hasRole('admin', 'reconciliation');
@@ -1313,8 +1347,9 @@ function setAdminInterface(authenticated, role = null) {
   const canControlPersonnel = hasRole('admin', 'supervisor');
   const canViewUnits = hasRole('admin', 'dispatcher', 'supervisor');
   const canManageUsers = hasRole('admin');
-  $('#app-content').hidden = !authenticated;
+  $('#app-content').hidden = !authenticated || mustChangePassword;
   $('#login-landing').hidden = authenticated;
+  $('#dashboard-link').hidden = role !== 'admin';
   $('#register-link').hidden = !canRegister;
   $('#records-link').hidden = !canViewRecords;
   $('#unit-form').hidden = role !== 'admin';
@@ -1340,14 +1375,14 @@ async function updateSession() {
   try {
     const response = await fetch('/api/auth/status');
     const data = await response.json();
-    setAdminInterface(Boolean(data.authenticated), data.role);
+    setAdminInterface(Boolean(data.authenticated), data.role, Boolean(data.mustChangePassword));
   } catch { setAdminInterface(false); }
   return isAdmin;
 }
 async function synchronizeWithDatabase() {
   try {
     const admin = await updateSession();
-    if (!admin) {
+    if (!admin || mustChangePassword) {
       units = [];
       drivers = [];
       records = [];
@@ -1360,6 +1395,7 @@ async function synchronizeWithDatabase() {
       localStorage.removeItem(STORAGE.drivers);
       localStorage.removeItem(STORAGE.records);
       renderUnitCatalog(); renderFuelInventory(); renderFuelPurchases(); renderFuelInventoryMovements(); renderPersonnelControl(); renderPersonnelDraft();
+      if (mustChangePassword) setTimeout(() => { if (!$('#change-password-dialog').open) $('#change-password-dialog').showModal(); }, 0);
       return;
     }
     const needsUnits = hasRole('admin', 'driver', 'dispatcher', 'supervisor');
@@ -1384,7 +1420,7 @@ async function synchronizeWithDatabase() {
     if (hasRole('admin', 'dispatcher')) loads.push(loadDriverAssignmentLog());
     if (hasRole('admin', 'inventory')) loads.push(loadFuelPurchases(), loadFuelInventoryMovements());
     if (hasRole('admin', 'supervisor')) loads.push(loadPersonnelReports());
-    if (hasRole('admin')) loads.push(loadUsers());
+    if (hasRole('admin')) loads.push(loadUsers(), loadDashboard());
     await Promise.all(loads);
     renderUnitCatalog(); updateReview();
   } catch { /* El sitio muestra el catálogo inicial hasta que PostgreSQL esté conectado. */ }
@@ -1413,14 +1449,37 @@ $('#login-form').addEventListener('submit', async (event) => {
     $('#login-dialog').close();
     $('#login-form').reset();
     await synchronizeWithDatabase();
-    location.hash = hasRole('admin', 'driver', 'corral_arena') ? '#registro' : hasRole('dispatcher') ? '#asignar-chofer' : hasRole('supervisor') ? '#control-personal' : hasRole('inventory') ? '#inventario-diesel' : hasRole('reconciliation') ? '#conciliacion' : '#registro';
+    if (mustChangePassword) { $('#change-password-error').textContent = ''; $('#change-password-form').reset(); $('#change-password-dialog').showModal(); return; }
+    location.hash = hasRole('admin') ? '#panel' : hasRole('driver', 'corral_arena') ? '#registro' : hasRole('dispatcher') ? '#asignar-chofer' : hasRole('supervisor') ? '#control-personal' : hasRole('inventory') ? '#inventario-diesel' : hasRole('reconciliation') ? '#conciliacion' : '#registro';
     showToast('Sesión iniciada.');
   } catch (error) { $('#login-error').textContent = error.message || 'No fue posible iniciar sesión.'; }
   button.disabled = false;
 });
+$('#change-password-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const currentPassword = $('#current-password').value;
+  const newPassword = $('#new-password').value;
+  const confirmation = $('#new-password-confirmation').value;
+  const error = $('#change-password-error');
+  error.textContent = '';
+  if (newPassword !== confirmation) { error.textContent = 'La confirmación no coincide con la nueva contraseña.'; return; }
+  const button = $('#change-password-submit');
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/auth/change-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ currentPassword, newPassword }) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'No fue posible actualizar la contraseña.');
+    $('#change-password-dialog').close();
+    await synchronizeWithDatabase();
+    location.hash = hasRole('admin') ? '#panel' : hasRole('driver', 'corral_arena') ? '#registro' : '#registros';
+    showToast('Contraseña actualizada. Ya puedes usar la plataforma.');
+  } catch (requestError) { error.textContent = requestError.message || 'No fue posible actualizar la contraseña.'; }
+  finally { button.disabled = false; }
+});
 $('#logout-button').addEventListener('click', async () => {
   try { await fetch('/api/auth/logout', { method: 'POST' }); } catch { /* La interfaz se cierra aun si hubo un problema de red. */ }
   records = [];
+  dashboardData = null;
   recordsPagination = { page: 1, limit: recordsPageSize, total: 0, totalPages: 1 };
   reconciliationData = null;
   driverAssignmentLog = [];

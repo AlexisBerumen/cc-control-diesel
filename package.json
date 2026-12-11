@@ -4,7 +4,8 @@
   "private": true,
   "description": "MVP de control de cargas de diésel para C&C Transport",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "pg": "^8.16.3"

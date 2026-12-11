@@ -17,6 +17,10 @@ const maxRecordsPageSize = 100;
 const maxRecordsExport = 10_000;
 const businessTimeZone = process.env.BUSINESS_TIME_ZONE || 'America/Mexico_City';
 let motiveSyncPromise = null;
+const loginAttempts = new Map();
+const loginMaxAttempts = 5;
+const loginAttemptWindowMs = 15 * 60_000;
+const motiveSyncAdvisoryLock = 74_411_926;
 const appRoles = ['admin', 'driver', 'corral_arena', 'dispatcher', 'supervisor', 'inventory', 'reconciliation'];
 const rolePermissions = {
   admin: ['*'],
@@ -32,8 +36,17 @@ const rolePermissions = {
 const motiveScope = 'locations.vehicle_locations_list users.read vehicles.manage';
 const contentTypes = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 
+function securityHeaders() {
+  return {
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Permissions-Policy': 'camera=(self), geolocation=(), microphone=()',
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://res.cloudinary.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  };
+}
 function sendJson(response, status, data) {
-  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  response.writeHead(status, { ...securityHeaders(), 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   response.end(JSON.stringify(data));
 }
 function xmlEscape(value) { return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;'); }
@@ -76,6 +89,7 @@ function createSimpleWorkbook(sheetName, rows) {
 }
 function sendExcel(response, filename, sheetName, rows) {
   response.writeHead(200, {
+    ...securityHeaders(),
     'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     'Content-Disposition': `attachment; filename="${filename}"`,
     'Cache-Control': 'no-store'
@@ -270,6 +284,13 @@ async function initializeDatabase() {
     ALTER TABLE admin_sessions ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'admin';
     ALTER TABLE admin_sessions ADD COLUMN IF NOT EXISTS email TEXT;
     ALTER TABLE app_users ADD COLUMN IF NOT EXISTS username TEXT;
+    ALTER TABLE app_users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE fuel_records ADD COLUMN IF NOT EXISTS recorded_by_name TEXT;
+    ALTER TABLE fuel_purchases ADD COLUMN IF NOT EXISTS recorded_by_name TEXT;
+    ALTER TABLE fuel_inventory_adjustments ADD COLUMN IF NOT EXISTS recorded_by_name TEXT;
+    ALTER TABLE driver_assignment_log ADD COLUMN IF NOT EXISTS actor_name TEXT;
+    ALTER TABLE personnel_control_reports ADD COLUMN IF NOT EXISTS reported_by_name TEXT;
+    ALTER TABLE personnel_control_reports ADD COLUMN IF NOT EXISTS status_updated_by_name TEXT;
     ALTER TABLE driver_assignment_log ADD COLUMN IF NOT EXISTS actor_email TEXT;`);
   await pool.query('ALTER TABLE personnel_control_reports ADD COLUMN IF NOT EXISTS batch_id TEXT');
   await pool.query('ALTER TABLE personnel_control_reports DROP CONSTRAINT IF EXISTS personnel_control_reports_movement_type_check');
@@ -280,6 +301,16 @@ async function initializeDatabase() {
     SET username = LOWER(REGEXP_REPLACE(SPLIT_PART(email, '@', 1), '[^a-z0-9]+', '.', 'g'))
     WHERE username IS NULL OR BTRIM(username) = ''`);
   await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS app_users_username_unique_idx ON app_users (LOWER(username))');
+  await pool.query(`UPDATE fuel_records f SET recorded_by_name = u.full_name FROM app_users u
+    WHERE f.recorded_by_name IS NULL AND LOWER(f.recorded_by_email) = LOWER(u.email)`);
+  await pool.query(`UPDATE fuel_purchases p SET recorded_by_name = u.full_name FROM app_users u
+    WHERE p.recorded_by_name IS NULL AND LOWER(p.recorded_by_email) = LOWER(u.email)`);
+  await pool.query(`UPDATE fuel_inventory_adjustments a SET recorded_by_name = u.full_name FROM app_users u
+    WHERE a.recorded_by_name IS NULL AND LOWER(a.recorded_by_email) = LOWER(u.email)`);
+  await pool.query(`UPDATE driver_assignment_log l SET actor_name = u.full_name FROM app_users u
+    WHERE l.actor_name IS NULL AND LOWER(l.actor_email) = LOWER(u.email)`);
+  await pool.query(`UPDATE personnel_control_reports r SET reported_by_name = u.full_name FROM app_users u
+    WHERE r.reported_by_name IS NULL AND LOWER(r.reported_by_email) = LOWER(u.email)`);
   for (const unit of loadSeedUnits()) await pool.query('INSERT INTO units (id, number, identifier, description) VALUES ($1, $2, $3, $4) ON CONFLICT (number) DO NOTHING', [unit.id, unit.number, unit.identifier, unit.description]);
   await pool.query("INSERT INTO fuel_tanks (location, balance_gallons) VALUES ('Hobbs', 0), ('Orla', 0) ON CONFLICT (location) DO NOTHING");
   await pool.query(`INSERT INTO motive_odometer_readings (unit_id, odometer, odometer_unit, observed_at)
@@ -331,6 +362,23 @@ function sessionHash(token) { return crypto.createHash('sha256').update(token).d
 function secureEquals(left, right) { const leftBuffer = Buffer.from(left || ''), rightBuffer = Buffer.from(right || ''); return leftBuffer.length === rightBuffer.length && crypto.timingSafeEqual(leftBuffer, rightBuffer); }
 function normalizeEmail(value) { return cleanText(value, 160).toLowerCase(); }
 function normalizeUsername(value) { return cleanText(value, 60).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9._-]+/g, '.').replace(/^[._-]+|[._-]+$/g, '').slice(0, 40); }
+function requestIp(request) { return cleanText(String(request.headers['x-forwarded-for'] || '').split(',')[0] || request.socket?.remoteAddress || 'unknown', 100); }
+function loginAttemptKey(request, username) { return `${requestIp(request)}:${username || 'unknown'}`; }
+function loginBlockRemaining(key) {
+  const entry = loginAttempts.get(key);
+  if (!entry) return 0;
+  if (entry.firstAt + loginAttemptWindowMs <= Date.now()) { loginAttempts.delete(key); return 0; }
+  return entry.blockedUntil && entry.blockedUntil > Date.now() ? Math.ceil((entry.blockedUntil - Date.now()) / 1000) : 0;
+}
+function registerFailedLogin(key) {
+  const now = Date.now(), existing = loginAttempts.get(key);
+  const entry = !existing || existing.firstAt + loginAttemptWindowMs <= now ? { firstAt: now, count: 0, blockedUntil: 0 } : existing;
+  entry.count += 1;
+  if (entry.count >= loginMaxAttempts) entry.blockedUntil = now + loginAttemptWindowMs;
+  loginAttempts.set(key, entry);
+  return entry.blockedUntil ? Math.ceil((entry.blockedUntil - now) / 1000) : 0;
+}
+function clearFailedLogins(key) { loginAttempts.delete(key); }
 function internalUserEmail(username) { return `${username}@users.cc-diesel.local`; }
 function validRole(value) { return appRoles.includes(value); }
 function hasPermission(session, permission) { return Boolean(session && ((rolePermissions[session.role] || []).includes('*') || (rolePermissions[session.role] || []).includes(permission))); }
@@ -358,7 +406,7 @@ async function ensureEnvironmentAdminUser() {
 async function getSession(request) {
   const token = parseCookies(request).admin_session;
   if (!token || !pool) return null;
-  const result = await pool.query(`SELECT u.id AS "userId", u.email, u.username, u.full_name AS "fullName", u.role, u.linked_driver_id AS "linkedDriverId"
+  const result = await pool.query(`SELECT u.id AS "userId", u.email, u.username, u.full_name AS "fullName", u.role, u.linked_driver_id AS "linkedDriverId", u.must_change_password AS "mustChangePassword"
     FROM admin_sessions s JOIN app_users u ON LOWER(u.email) = LOWER(s.email)
     WHERE s.token_hash = $1 AND s.expires_at > NOW() AND u.active = TRUE`, [sessionHash(token)]);
   return result.rows[0] || null;
@@ -366,18 +414,28 @@ async function getSession(request) {
 async function isAdmin(request) { return (await getSession(request))?.role === 'admin'; }
 async function requireStaff(request, response) {
   const session = await getSession(request);
+  if (session?.mustChangePassword) { sendJson(response, 403, { error: 'Debes cambiar tu contraseña temporal antes de continuar.', code: 'PASSWORD_CHANGE_REQUIRED' }); return null; }
   if (session) return session;
   sendJson(response, 401, { error: 'Inicia sesión para acceder a los registros.' });
   return null;
 }
-async function requireAdmin(request, response) { if (await isAdmin(request)) return true; sendJson(response, 403, { error: 'Esta acción requiere acceso de administradora.' }); return false; }
+async function requireAdmin(request, response) {
+  const session = await getSession(request);
+  if (session?.mustChangePassword) {
+    sendJson(response, 403, { error: 'Debes cambiar tu contraseña temporal antes de continuar.', code: 'PASSWORD_CHANGE_REQUIRED' });
+    return false;
+  }
+  if (session?.role === 'admin') return true;
+  sendJson(response, 403, { error: 'Esta acción requiere acceso de administradora.' });
+  return false;
+}
 function requirePermission(session, response, permission) {
   if (hasPermission(session, permission)) return true;
   sendJson(response, 403, { error: 'Tu usuario no tiene permiso para realizar esta acción.' });
   return false;
 }
 function databaseUnavailable(response) { sendJson(response, 503, { error: 'La base de datos aún no está disponible.' }); }
-function sendHtml(response, status, html) { response.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); response.end(html); }
+function sendHtml(response, status, html) { response.writeHead(status, { ...securityHeaders(), 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); response.end(html); }
 function motiveConfigured() { return Boolean(process.env.MOTIVE_CLIENT_ID && process.env.MOTIVE_CLIENT_SECRET && process.env.MOTIVE_REDIRECT_URI && process.env.MOTIVE_TOKEN_ENCRYPTION_KEY); }
 function cloudinaryConfigured() { return Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET); }
 function isCloudinaryEvidenceUrl(value) { return typeof value === 'string' && value.startsWith(`https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME}/`); }
@@ -386,12 +444,12 @@ async function uploadEvidenceToCloudinary(dataUrl, kind) {
   if (!['ticket', 'odometer', 'purchase-invoice'].includes(kind) || typeof dataUrl !== 'string' || !/^data:image\/(jpeg|jpg|png|heic|webp);base64,/i.test(dataUrl)) throw new Error('La evidencia debe ser una imagen válida.');
   const encoded = dataUrl.slice(dataUrl.indexOf(',') + 1);
   if (Buffer.byteLength(encoded, 'base64') > 8 * 1024 * 1024) throw new Error('Cada foto debe pesar máximo 8 MB.');
-  const form = new URLSearchParams({ file: dataUrl, folder: 'cc-control-diesel/evidencias', public_id: `${kind}-${crypto.randomUUID()}`, tags: 'cc-control-diesel,evidencia' });
+  const form = new URLSearchParams({ file: dataUrl, folder: 'cc-control-diesel/evidencias', public_id: `${kind}-${crypto.randomUUID()}`, tags: `cc-control-diesel,evidencia,${kind}`, context: `source=cc-diesel-app|kind=${kind}` });
   const credentials = Buffer.from(`${process.env.CLOUDINARY_API_KEY}:${process.env.CLOUDINARY_API_SECRET}`).toString('base64');
   const result = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(process.env.CLOUDINARY_CLOUD_NAME)}/image/upload`, { method: 'POST', headers: { Authorization: `Basic ${credentials}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: form });
   const data = await result.json();
   if (!result.ok || !data.secure_url) throw new Error(data.error?.message || 'No fue posible subir la evidencia.');
-  return { url: data.secure_url, publicId: data.public_id };
+  return { url: data.secure_url, thumbnailUrl: data.secure_url.replace('/upload/', '/upload/w_480,c_limit,q_auto,f_auto/'), publicId: data.public_id };
 }
 function motiveEncryptionKey() {
   const key = Buffer.from(process.env.MOTIVE_TOKEN_ENCRYPTION_KEY || '', 'base64');
@@ -480,7 +538,15 @@ async function synchronizeMotivePermanentDriver(unit, driver) {
 }
 async function syncMotiveVehicles() {
   if (motiveSyncPromise) return motiveSyncPromise;
-  motiveSyncPromise = syncMotiveVehiclesInternal();
+  motiveSyncPromise = (async () => {
+    const lockClient = await pool.connect();
+    try {
+      const lock = await lockClient.query('SELECT pg_try_advisory_lock($1) AS locked', [motiveSyncAdvisoryLock]);
+      if (!lock.rows[0]?.locked) return { skipped: true, reason: 'Otra instancia ya está sincronizando Motive.' };
+      try { return await syncMotiveVehiclesInternal(); }
+      finally { await lockClient.query('SELECT pg_advisory_unlock($1)', [motiveSyncAdvisoryLock]); }
+    } finally { lockClient.release(); }
+  })();
   try { return await motiveSyncPromise; }
   finally { motiveSyncPromise = null; }
 }
@@ -660,31 +726,50 @@ async function handleApi(request, response, url) {
   if (!databaseReady) { databaseUnavailable(response); return true; }
   if (url.pathname === '/api/auth/status' && request.method === 'GET') {
     const session = await getSession(request);
-    sendJson(response, 200, { authenticated: Boolean(session), role: session?.role || null, fullName: session?.fullName || null, username: session?.username || null });
+    sendJson(response, 200, { authenticated: Boolean(session), role: session?.role || null, fullName: session?.fullName || null, username: session?.username || null, mustChangePassword: Boolean(session?.mustChangePassword) });
     return true;
   }
   if (url.pathname === '/api/auth/login' && request.method === 'POST') {
     const body = await readJson(request), username = normalizeUsername(body.username), password = typeof body.password === 'string' ? body.password : '';
-    const userResult = await pool.query('SELECT id, email, username, full_name AS "fullName", password_hash AS "passwordHash", role, linked_driver_id AS "linkedDriverId" FROM app_users WHERE LOWER(username) = $1 AND active = TRUE', [username]);
+    const attemptKey = loginAttemptKey(request, username);
+    const blockedSeconds = loginBlockRemaining(attemptKey);
+    if (blockedSeconds) { sendJson(response, 429, { error: `Por seguridad, espera ${Math.ceil(blockedSeconds / 60)} minuto(s) antes de volver a intentar.` }); return true; }
+    const userResult = await pool.query('SELECT id, email, username, full_name AS "fullName", password_hash AS "passwordHash", role, linked_driver_id AS "linkedDriverId", must_change_password AS "mustChangePassword" FROM app_users WHERE LOWER(username) = $1 AND active = TRUE', [username]);
     const user = userResult.rows[0];
-    if (!user || !passwordMatches(password, user.passwordHash)) { sendJson(response, 401, { error: 'Usuario o contraseña incorrectos.' }); return true; }
+    const credentialsValid = Boolean(user && passwordMatches(password, user.passwordHash));
+    if (!credentialsValid) {
+      registerFailedLogin(attemptKey);
+      sendJson(response, 401, { error: 'Usuario o contraseña incorrectos.' });
+      return true;
+    }
+    clearFailedLogins(attemptKey);
     const role = user.role;
     const token = crypto.randomBytes(32).toString('base64url');
     await pool.query('DELETE FROM admin_sessions WHERE expires_at < NOW()');
     await pool.query('INSERT INTO admin_sessions (token_hash, role, email, expires_at) VALUES ($1, $2, $3, NOW() + INTERVAL \'12 hours\')', [sessionHash(token), role, user.email]);
-    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Set-Cookie': `admin_session=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=43200` });
-    response.end(JSON.stringify({ authenticated: true, role, fullName: user.fullName, username: user.username })); return true;
+    response.writeHead(200, { ...securityHeaders(), 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Set-Cookie': `admin_session=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=43200` });
+    response.end(JSON.stringify({ authenticated: true, role, fullName: user.fullName, username: user.username, mustChangePassword: Boolean(user.mustChangePassword) })); return true;
+  }
+  if (url.pathname === '/api/auth/change-password' && request.method === 'POST') {
+    const session = await getSession(request);
+    if (!session) { sendJson(response, 401, { error: 'Inicia sesión para cambiar tu contraseña.' }); return true; }
+    const body = await readJson(request), currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '', newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+    if (newPassword.length < 8) { sendJson(response, 400, { error: 'La nueva contraseña debe tener al menos 8 caracteres.' }); return true; }
+    const currentUser = await pool.query('SELECT password_hash AS "passwordHash" FROM app_users WHERE id = $1 AND active = TRUE', [session.userId]);
+    if (!currentUser.rowCount || !passwordMatches(currentPassword, currentUser.rows[0].passwordHash)) { sendJson(response, 401, { error: 'La contraseña actual no es correcta.' }); return true; }
+    await pool.query('UPDATE app_users SET password_hash = $1, must_change_password = FALSE, updated_at = NOW() WHERE id = $2', [passwordHash(newPassword), session.userId]);
+    sendJson(response, 200, { changed: true }); return true;
   }
   if (url.pathname === '/api/auth/logout' && request.method === 'POST') {
     const token = parseCookies(request).admin_session;
     if (token) await pool.query('DELETE FROM admin_sessions WHERE token_hash = $1', [sessionHash(token)]);
-    response.writeHead(204, { 'Set-Cookie': 'admin_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0' }); response.end(); return true;
+    response.writeHead(204, { ...securityHeaders(), 'Set-Cookie': 'admin_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0' }); response.end(); return true;
   }
   if (!await requireStaff(request, response)) return true;
   if (url.pathname === '/api/users' && request.method === 'GET') {
     const session = await getSession(request);
     if (!requirePermission(session, response, 'users.manage')) return true;
-    const users = await pool.query(`SELECT u.id, u.username, u.full_name AS "fullName", u.role, u.linked_driver_id AS "linkedDriverId", d.name AS "linkedDriverName", u.active, u.created_at AS "createdAt"
+    const users = await pool.query(`SELECT u.id, u.username, u.full_name AS "fullName", u.role, u.linked_driver_id AS "linkedDriverId", d.name AS "linkedDriverName", d.active AS "linkedDriverActive", u.active, u.must_change_password AS "mustChangePassword", u.created_at AS "createdAt"
       FROM app_users u LEFT JOIN drivers d ON d.id = u.linked_driver_id ORDER BY u.active DESC, u.full_name ASC`);
     sendJson(response, 200, users.rows); return true;
   }
@@ -701,8 +786,8 @@ async function handleApi(request, response, url) {
       if (!driver.rowCount) { sendJson(response, 400, { error: 'El chofer relacionado no existe o está inactivo.' }); return true; }
     }
     try {
-      const created = await pool.query(`INSERT INTO app_users (id, email, username, full_name, password_hash, role, linked_driver_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, username, full_name AS "fullName", role, linked_driver_id AS "linkedDriverId", active`, [crypto.randomUUID(), internalUserEmail(username), username, fullName, passwordHash(password), role, linkedDriverId]);
+      const created = await pool.query(`INSERT INTO app_users (id, email, username, full_name, password_hash, role, linked_driver_id, must_change_password)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE) RETURNING id, username, full_name AS "fullName", role, linked_driver_id AS "linkedDriverId", active, must_change_password AS "mustChangePassword"`, [crypto.randomUUID(), internalUserEmail(username), username, fullName, passwordHash(password), role, linkedDriverId]);
       sendJson(response, 201, created.rows[0]);
     } catch (error) { if (error.code === '23505') sendJson(response, 409, { error: 'Ese usuario ya existe.' }); else throw error; }
     return true;
@@ -721,11 +806,46 @@ async function handleApi(request, response, url) {
     }
     if (session.userId === userId && (role !== 'admin' || active === false)) { sendJson(response, 400, { error: 'No puedes quitar ni desactivar tu propio acceso de administradora.' }); return true; }
     const result = await pool.query(`UPDATE app_users SET full_name = $1, role = $2, linked_driver_id = $3, active = COALESCE($4, active),
-      password_hash = CASE WHEN $5 <> '' THEN $6 ELSE password_hash END, updated_at = NOW()
-      WHERE id = $7 RETURNING id, username, full_name AS "fullName", role, linked_driver_id AS "linkedDriverId", active`, [fullName, role, linkedDriverId, active, password, password ? passwordHash(password) : '', userId]);
+      password_hash = CASE WHEN $5 <> '' THEN $6 ELSE password_hash END, must_change_password = CASE WHEN $5 <> '' THEN TRUE ELSE must_change_password END, updated_at = NOW()
+      WHERE id = $7 RETURNING id, username, full_name AS "fullName", role, linked_driver_id AS "linkedDriverId", active, must_change_password AS "mustChangePassword"`, [fullName, role, linkedDriverId, active, password, password ? passwordHash(password) : '', userId]);
     if (!result.rowCount) { sendJson(response, 404, { error: 'No se encontró el usuario.' }); return true; }
     if (active === false) await pool.query('DELETE FROM admin_sessions WHERE LOWER(email) = LOWER((SELECT email FROM app_users WHERE id = $1))', [userId]);
     sendJson(response, 200, result.rows[0]); return true;
+  }
+  if (url.pathname === '/api/admin/dashboard' && request.method === 'GET') {
+    if (!await requireAdmin(request, response)) return true;
+    const [tanks, motive, warningLoads, accountsToReview, todayLoads] = await Promise.all([
+      pool.query('SELECT location, balance_gallons AS "balanceGallons", minimum_gallons AS "minimumGallons", updated_at AS "updatedAt" FROM fuel_tanks ORDER BY location'),
+      pool.query('SELECT connected_at AS "connectedAt", last_synced_at AS "lastSyncedAt" FROM motive_connection WHERE id = TRUE'),
+      pool.query(`SELECT folio, unit_number AS "unitNumber", driver_name AS "driverName", odometer_difference AS "odometerDifference", created_at AS "createdAt"
+        FROM fuel_records WHERE odometer_warning = TRUE ORDER BY created_at DESC LIMIT 5`),
+      pool.query(`SELECT u.id, u.username, u.full_name AS "fullName", d.name AS "driverName", d.active AS "driverActive"
+        FROM app_users u LEFT JOIN drivers d ON d.id = u.linked_driver_id
+        WHERE u.active = TRUE AND u.linked_driver_id IS NOT NULL AND (d.id IS NULL OR d.active = FALSE)
+        ORDER BY u.full_name`),
+      pool.query(`SELECT COUNT(*)::integer AS loads, COALESCE(SUM(gallons), 0) AS gallons
+        FROM fuel_records WHERE created_at >= (CURRENT_DATE::timestamp AT TIME ZONE $1)`, [businessTimeZone])
+    ]);
+    sendJson(response, 200, { tanks: tanks.rows, motive: motive.rows[0] || null, warningLoads: warningLoads.rows, accountsToReview: accountsToReview.rows, today: todayLoads.rows[0] }); return true;
+  }
+  if (url.pathname === '/api/admin/backup.json' && request.method === 'GET') {
+    if (!await requireAdmin(request, response)) return true;
+    const tables = {
+      units: 'SELECT * FROM units ORDER BY number',
+      drivers: 'SELECT * FROM drivers ORDER BY name',
+      fuelTanks: 'SELECT * FROM fuel_tanks ORDER BY location',
+      fuelRecords: 'SELECT * FROM fuel_records ORDER BY record_id',
+      fuelPurchases: 'SELECT * FROM fuel_purchases ORDER BY purchase_id',
+      fuelInventoryMovements: 'SELECT * FROM fuel_inventory_movements ORDER BY movement_id',
+      fuelInventoryAdjustments: 'SELECT * FROM fuel_inventory_adjustments ORDER BY adjustment_id',
+      motiveOdometerReadings: 'SELECT * FROM motive_odometer_readings ORDER BY reading_id',
+      driverAssignmentLog: 'SELECT * FROM driver_assignment_log ORDER BY log_id',
+      personnelControlReports: 'SELECT * FROM personnel_control_reports ORDER BY report_id'
+    };
+    const entries = await Promise.all(Object.entries(tables).map(async ([name, query]) => [name, (await pool.query(query)).rows]));
+    const backup = { application: 'C&C Diesel App', exportedAt: new Date().toISOString(), timeZone: businessTimeZone, note: 'Respaldo operativo. No contiene contraseñas, sesiones ni tokens de Motive.', data: Object.fromEntries(entries) };
+    response.writeHead(200, { ...securityHeaders(), 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="respaldo-cc-diesel-${new Date().toISOString().slice(0, 10)}.json"`, 'Cache-Control': 'no-store' });
+    response.end(JSON.stringify(backup, null, 2)); return true;
   }
   if (url.pathname === '/api/motive/status' && request.method === 'GET') {
     if (!await requireAdmin(request, response)) return true;
@@ -784,7 +904,7 @@ async function handleApi(request, response, url) {
     const session = await getSession(request);
     if (!requirePermission(session, response, 'inventory.movements.read')) return true;
     const movements = await pool.query(`SELECT m.movement_id AS id, m.created_at AS "createdAt", m.tank_location AS "tankLocation", m.movement_type AS "movementType", m.gallons, m.balance_after AS "balanceAfter",
-      COALESCE(p.recorded_by_email, a.recorded_by_email, f.driver_name, 'Sistema') AS "recordedBy",
+      COALESCE(p.recorded_by_name, a.recorded_by_name, f.recorded_by_name, f.driver_name, 'Sistema') AS "recordedBy",
       CASE
         WHEN m.movement_type = 'purchase' THEN 'Compra de diésel'
         WHEN m.movement_type = 'fuel_load' THEN CONCAT('Carga ', COALESCE(f.folio, 'registrada'), ' · ', CASE WHEN f.record_type = 'corral_arena' THEN CONCAT('Bidón Corral Arena · Código: ', COALESCE(f.corral_arena_code, 'No indicado')) ELSE CONCAT('Unidad ', COALESCE(f.unit_number, '')) END, CASE WHEN COALESCE(f.comments, '') <> '' THEN CONCAT(' · ', f.comments) ELSE '' END)
@@ -814,8 +934,8 @@ async function handleApi(request, response, url) {
       if (!tank.rowCount || (direction === 'out' && currentBalance < gallons)) { const error = new Error(`${location} no tiene diésel suficiente para descontar ${gallons} galones.`); error.code = 'INSUFFICIENT_TANK_FUEL'; throw error; }
       const signedGallons = direction === 'in' ? gallons : -gallons;
       const updated = await client.query('UPDATE fuel_tanks SET balance_gallons = balance_gallons + $1, updated_at = NOW() WHERE location = $2 RETURNING balance_gallons AS "balanceGallons"', [signedGallons, location]);
-      const adjustment = await client.query(`INSERT INTO fuel_inventory_adjustments (id, tank_location, direction, gallons, reason, recorded_by_role, recorded_by_email)
-        VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, created_at AS "createdAt"`, [crypto.randomUUID(), location, direction, gallons, reason, session.role, session.email || null]);
+      const adjustment = await client.query(`INSERT INTO fuel_inventory_adjustments (id, tank_location, direction, gallons, reason, recorded_by_role, recorded_by_email, recorded_by_name)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, created_at AS "createdAt"`, [crypto.randomUUID(), location, direction, gallons, reason, session.role, session.email || null, session.fullName || null]);
       await client.query('INSERT INTO fuel_inventory_movements (tank_location, movement_type, gallons, balance_after, reference_id) VALUES ($1, $2, $3, $4, $5)', [location, direction === 'in' ? 'adjustment_in' : 'adjustment_out', signedGallons, updated.rows[0].balanceGallons, adjustment.rows[0].id]);
       await client.query('COMMIT');
       sendJson(response, 201, { balanceGallons: updated.rows[0].balanceGallons });
@@ -826,7 +946,7 @@ async function handleApi(request, response, url) {
   if (url.pathname === '/api/fuel-purchases' && request.method === 'GET') {
     const session = await getSession(request);
     if (!requirePermission(session, response, 'purchases.read')) return true;
-    const purchases = await pool.query(`SELECT id, created_at AS "createdAt", tank_location AS "tankLocation", gallons, invoice_file AS "invoiceFile", invoice_url AS "invoiceUrl", recorded_by_email AS "recordedByEmail"
+    const purchases = await pool.query(`SELECT id, created_at AS "createdAt", tank_location AS "tankLocation", gallons, invoice_file AS "invoiceFile", invoice_url AS "invoiceUrl", COALESCE(recorded_by_name, recorded_by_email) AS "recordedBy"
       FROM fuel_purchases ORDER BY created_at DESC, purchase_id DESC LIMIT 30`);
     sendJson(response, 200, purchases.rows); return true;
   }
@@ -842,8 +962,8 @@ async function handleApi(request, response, url) {
       await client.query('BEGIN');
       const updatedTank = await client.query('UPDATE fuel_tanks SET balance_gallons = balance_gallons + $1, updated_at = NOW() WHERE location = $2 RETURNING balance_gallons AS "balanceGallons"', [gallons, location]);
       if (!updatedTank.rowCount) throw new Error('No se encontró la bomba seleccionada.');
-      const inserted = await client.query(`INSERT INTO fuel_purchases (id, tank_location, gallons, invoice_file, invoice_url, recorded_by_role, recorded_by_email)
-        VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, created_at AS "createdAt", tank_location AS "tankLocation", gallons, invoice_file AS "invoiceFile", invoice_url AS "invoiceUrl"`, [crypto.randomUUID(), location, gallons, invoiceFile, invoiceUrl, session.role || 'staff', session.email || null]);
+      const inserted = await client.query(`INSERT INTO fuel_purchases (id, tank_location, gallons, invoice_file, invoice_url, recorded_by_role, recorded_by_email, recorded_by_name)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, created_at AS "createdAt", tank_location AS "tankLocation", gallons, invoice_file AS "invoiceFile", invoice_url AS "invoiceUrl"`, [crypto.randomUUID(), location, gallons, invoiceFile, invoiceUrl, session.role || 'staff', session.email || null, session.fullName || null]);
       await client.query('INSERT INTO fuel_inventory_movements (tank_location, movement_type, gallons, balance_after, reference_id) VALUES ($1, $2, $3, $4, $5)', [location, 'purchase', gallons, updatedTank.rows[0].balanceGallons, inserted.rows[0].id]);
       await client.query('COMMIT');
       sendJson(response, 201, { purchase: inserted.rows[0], balanceGallons: updatedTank.rows[0].balanceGallons });
@@ -878,7 +998,7 @@ async function handleApi(request, response, url) {
   if (url.pathname === '/api/driver-assignments' && request.method === 'GET') {
     const session = await getSession(request);
     if (!requirePermission(session, response, 'assignments.read')) return true;
-    const result = await pool.query(`SELECT log_id AS id, created_at AS "createdAt", unit_number AS "unitNumber", previous_driver_name AS "previousDriverName", new_driver_name AS "newDriverName", actor_role AS "actorRole", actor_email AS "actorEmail", status, message
+    const result = await pool.query(`SELECT log_id AS id, created_at AS "createdAt", unit_number AS "unitNumber", previous_driver_name AS "previousDriverName", new_driver_name AS "newDriverName", actor_role AS "actorRole", actor_email AS "actorEmail", COALESCE(actor_name, actor_email) AS "actorName", status, message
       FROM driver_assignment_log ORDER BY created_at DESC, log_id DESC LIMIT 50`);
     sendJson(response, 200, result.rows); return true;
   }
@@ -899,8 +1019,8 @@ async function handleApi(request, response, url) {
       ? await pool.query('SELECT name FROM drivers WHERE motive_driver_id = $1', [assignment.previousMotiveDriverId])
       : { rows: [] };
     const previousDriverName = previousDriverResult.rows[0]?.name || null;
-    await pool.query(`INSERT INTO driver_assignment_log (unit_id, unit_number, previous_driver_motive_id, previous_driver_name, new_driver_id, new_driver_name, actor_role, actor_email, status, message)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, [unit.id, unit.number, assignment.previousMotiveDriverId, previousDriverName, driver.id, driver.name, session.role || 'staff', session.email || null, assignment.status, assignment.message]);
+    await pool.query(`INSERT INTO driver_assignment_log (unit_id, unit_number, previous_driver_motive_id, previous_driver_name, new_driver_id, new_driver_name, actor_role, actor_email, actor_name, status, message)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, [unit.id, unit.number, assignment.previousMotiveDriverId, previousDriverName, driver.id, driver.name, session.role || 'staff', session.email || null, session.fullName || null, assignment.status, assignment.message]);
     const { previousMotiveDriverId, ...assignmentResponse } = assignment;
     sendJson(response, 200, { unitNumber: unit.number, driverName: driver.name, ...assignmentResponse }); return true;
   }
@@ -921,7 +1041,7 @@ async function handleApi(request, response, url) {
       values.push(movementType); conditions.push(`movement_type = $${values.length}`);
     }
     if (!hasPermission(session, 'personnel.read.all')) { values.push(session.email); conditions.push(`LOWER(reported_by_email) = LOWER($${values.length})`); }
-    const reports = await pool.query(`SELECT id, batch_id AS "batchId", created_at AS "createdAt", effective_date AS "effectiveDate", movement_type AS "movementType", driver_id AS "driverId", driver_name AS "driverName", unit_id AS "unitId", unit_number AS "unitNumber", reason, notes, status, reported_by_email AS "reportedByEmail", status_updated_at AS "statusUpdatedAt", status_updated_by_email AS "statusUpdatedByEmail"
+    const reports = await pool.query(`SELECT id, batch_id AS "batchId", created_at AS "createdAt", effective_date AS "effectiveDate", movement_type AS "movementType", driver_id AS "driverId", driver_name AS "driverName", unit_id AS "unitId", unit_number AS "unitNumber", reason, notes, status, reported_by_email AS "reportedByEmail", COALESCE(reported_by_name, reported_by_email) AS "reportedBy", status_updated_at AS "statusUpdatedAt", COALESCE(status_updated_by_name, status_updated_by_email) AS "statusUpdatedBy"
       FROM personnel_control_reports ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''}
       ORDER BY effective_date DESC, created_at DESC, report_id DESC LIMIT 200`, values);
     sendJson(response, 200, reports.rows); return true;
@@ -965,9 +1085,9 @@ async function handleApi(request, response, url) {
           unitId = unit.rows[0].id;
           unitNumber = unit.rows[0].number;
         }
-        const inserted = await client.query(`INSERT INTO personnel_control_reports (id, batch_id, effective_date, movement_type, driver_id, driver_name, unit_id, unit_number, assignment_type, reason, notes, status, reported_by_role, reported_by_email, status_updated_by_email)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending', $12, $13, $13)
-          RETURNING id, created_at AS "createdAt", effective_date AS "effectiveDate", movement_type AS "movementType", driver_id AS "driverId", driver_name AS "driverName", unit_id AS "unitId", unit_number AS "unitNumber", reason, notes, status, reported_by_email AS "reportedByEmail", status_updated_at AS "statusUpdatedAt", status_updated_by_email AS "statusUpdatedByEmail"`, [crypto.randomUUID(), batchId, effectiveDate, movementType, driverId, driverName, unitId, unitNumber, assignmentType, reason, notes, session.role || 'staff', session.email || null]);
+        const inserted = await client.query(`INSERT INTO personnel_control_reports (id, batch_id, effective_date, movement_type, driver_id, driver_name, unit_id, unit_number, assignment_type, reason, notes, status, reported_by_role, reported_by_email, reported_by_name, status_updated_by_email, status_updated_by_name)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending', $12, $13, $14, $13, $14)
+          RETURNING id, created_at AS "createdAt", effective_date AS "effectiveDate", movement_type AS "movementType", driver_id AS "driverId", driver_name AS "driverName", unit_id AS "unitId", unit_number AS "unitNumber", reason, notes, status, COALESCE(reported_by_name, reported_by_email) AS "reportedBy", status_updated_at AS "statusUpdatedAt", COALESCE(status_updated_by_name, status_updated_by_email) AS "statusUpdatedBy"`, [crypto.randomUUID(), batchId, effectiveDate, movementType, driverId, driverName, unitId, unitNumber, assignmentType, reason, notes, session.role || 'staff', session.email || null, session.fullName || null]);
         saved.push(inserted.rows[0]);
       }
       await client.query('COMMIT');
@@ -986,9 +1106,9 @@ async function handleApi(request, response, url) {
     const status = cleanText(body.status, 20);
     if (!['pending', 'reviewed', 'approved'].includes(status)) { sendJson(response, 400, { error: 'Selecciona un estado válido.' }); return true; }
     const batchId = decodeURIComponent(personnelBatchStatusMatch[1]);
-    const updated = await pool.query(`UPDATE personnel_control_reports SET status = $1, status_updated_at = NOW(), status_updated_by_email = $2
-      WHERE batch_id = $3 OR (batch_id IS NULL AND id = $3)
-      RETURNING id`, [status, session.email || null, batchId]);
+    const updated = await pool.query(`UPDATE personnel_control_reports SET status = $1, status_updated_at = NOW(), status_updated_by_email = $2, status_updated_by_name = $3
+      WHERE batch_id = $4 OR (batch_id IS NULL AND id = $4)
+      RETURNING id`, [status, session.email || null, session.fullName || null, batchId]);
     if (!updated.rowCount) { sendJson(response, 404, { error: 'No se encontró el reporte semanal solicitado.' }); return true; }
     sendJson(response, 200, { batchId, status, updatedCount: updated.rowCount }); return true;
   }
@@ -1000,8 +1120,8 @@ async function handleApi(request, response, url) {
     const body = await readJson(request);
     const status = cleanText(body.status, 20);
     if (!['pending', 'reviewed', 'approved'].includes(status)) { sendJson(response, 400, { error: 'Selecciona un estado válido.' }); return true; }
-    const updated = await pool.query(`UPDATE personnel_control_reports SET status = $1, status_updated_at = NOW(), status_updated_by_email = $2
-      WHERE id = $3 RETURNING id, status, status_updated_at AS "statusUpdatedAt", status_updated_by_email AS "statusUpdatedByEmail"`, [status, session.email || null, decodeURIComponent(personnelStatusMatch[1])]);
+    const updated = await pool.query(`UPDATE personnel_control_reports SET status = $1, status_updated_at = NOW(), status_updated_by_email = $2, status_updated_by_name = $3
+      WHERE id = $4 RETURNING id, status, status_updated_at AS "statusUpdatedAt", COALESCE(status_updated_by_name, status_updated_by_email) AS "statusUpdatedBy"`, [status, session.email || null, session.fullName || null, decodeURIComponent(personnelStatusMatch[1])]);
     if (!updated.rowCount) { sendJson(response, 404, { error: 'No se encontró el reporte solicitado.' }); return true; }
     sendJson(response, 200, updated.rows[0]); return true;
   }
@@ -1159,7 +1279,7 @@ async function handleApi(request, response, url) {
         const deducted = await client.query('UPDATE fuel_tanks SET balance_gallons = balance_gallons - $1, updated_at = NOW() WHERE location = $2 RETURNING balance_gallons AS "balanceGallons"', [gallons, tankLocation]);
         balanceAfter = deducted.rows[0].balanceGallons;
       }
-      const inserted = await client.query('INSERT INTO fuel_records (id, folio, unit_id, unit_number, identifier, driver_id, driver_name, odometer, gallons, amount, station, fuel_source, record_type, corral_arena_code, comments, recorded_by_email, ticket_file, odometer_file, ticket_url, odometer_url, motive_assignment_status, motive_assignment_message, odometer_warning, odometer_reference, odometer_difference) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25) RETURNING record_id, created_at', [id, `PENDING-${id}`, unit?.id || null, isCorralArena ? 'BIDÓN CORRAL ARENA' : unit.number, isCorralArena ? `Código: ${corralArenaCode}` : unit.identifier, driver.id, driver.name, odometer, gallons, amount, station, fuelSource, recordType, corralArenaCode || null, comments || null, session.email, ticketFile, odometerFile || null, ticketUrl, odometerUrl || null, isCorralArena ? 'not_applicable' : 'processing', isCorralArena ? 'Carga de bidón: no aplica asignación de Motive.' : 'Validando asignacion con Motive...', odometerWarning, odometerReference || null, odometerDifference || null]);
+      const inserted = await client.query('INSERT INTO fuel_records (id, folio, unit_id, unit_number, identifier, driver_id, driver_name, odometer, gallons, amount, station, fuel_source, record_type, corral_arena_code, comments, recorded_by_email, recorded_by_name, ticket_file, odometer_file, ticket_url, odometer_url, motive_assignment_status, motive_assignment_message, odometer_warning, odometer_reference, odometer_difference) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26) RETURNING record_id, created_at', [id, `PENDING-${id}`, unit?.id || null, isCorralArena ? 'BIDÓN CORRAL ARENA' : unit.number, isCorralArena ? `Código: ${corralArenaCode}` : unit.identifier, driver.id, driver.name, odometer, gallons, amount, station, fuelSource, recordType, corralArenaCode || null, comments || null, session.email, session.fullName || null, ticketFile, odometerFile || null, ticketUrl, odometerUrl || null, isCorralArena ? 'not_applicable' : 'processing', isCorralArena ? 'Carga de bidón: no aplica asignación de Motive.' : 'Validando asignacion con Motive...', odometerWarning, odometerReference || null, odometerDifference || null]);
       const row = inserted.rows[0], folio = `DC-${new Date(row.created_at).getFullYear()}-${String(row.record_id).padStart(5, '0')}`;
       if (tankLocation) await client.query('INSERT INTO fuel_inventory_movements (tank_location, movement_type, gallons, balance_after, reference_id) VALUES ($1, $2, $3, $4, $5)', [tankLocation, 'fuel_load', -gallons, balanceAfter, id]);
       const saved = await client.query('UPDATE fuel_records SET folio = $1 WHERE record_id = $2 RETURNING id, folio, created_at AS "createdAt", unit_id AS "unitId", unit_number AS "unitNumber", identifier AS plates, driver_name AS "driverName", odometer, gallons, amount, station, fuel_source AS "fuelSource", record_type AS "recordType", corral_arena_code AS "corralArenaCode", comments, ticket_file AS "ticketFile", odometer_file AS "odometerFile", ticket_url AS "ticketUrl", odometer_url AS "odometerUrl", odometer_warning AS "odometerWarning", odometer_reference AS "odometerReference", odometer_difference AS "odometerDifference"', [folio, row.record_id]);
@@ -1183,7 +1303,7 @@ function serveStatic(request, response, url) {
   if (!allowed) { response.writeHead(404); response.end('Página no encontrada.'); return; }
   fs.readFile(filePath, (error, content) => {
     if (error) { response.writeHead(error.code === 'ENOENT' ? 404 : 500); response.end(error.code === 'ENOENT' ? 'Página no encontrada.' : 'Error del servidor.'); return; }
-    response.writeHead(200, { 'Content-Type': contentTypes[path.extname(filePath).toLowerCase()] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });
+    response.writeHead(200, { ...securityHeaders(), 'Content-Type': contentTypes[path.extname(filePath).toLowerCase()] || 'application/octet-stream' });
     response.end(request.method === 'HEAD' ? undefined : content);
   });
 }
@@ -1218,4 +1338,6 @@ async function start() {
     startMotiveSyncSchedule();
   });
 }
-start();
+if (require.main === module) start();
+
+module.exports = { createSimpleWorkbook, normalizeUsername, passwordHash, passwordMatches, xlsxArchive, xlsxCell };

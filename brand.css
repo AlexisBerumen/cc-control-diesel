@@ -198,6 +198,28 @@ th { background: #eef2ff; color: #324a91; }
 .tank-balance.tank-warning b { color: #8a5b00; }
 .tank-balance.tank-critical { border-color: #ec8892; background: #fff1f3; }
 .tank-balance.tank-critical b { color: #a41528; }
+.dashboard-card { margin-top: 0; padding: 30px; border-top: 4px solid #1d3487; }
+.dashboard-card h1 { font-size: 30px; }
+.backup-button { text-decoration: none; white-space: nowrap; }
+.dashboard-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; margin: 0 0 18px; }
+.dashboard-stat { min-height: 108px; padding: 17px; border: 1px solid #d8e1f2; border-radius: 12px; background: linear-gradient(145deg, #f9fbff, #eff3ff); }
+.dashboard-stat strong { display: block; margin-top: 7px; color: #172f7e; font: 700 28px Outfit, sans-serif; }
+.dashboard-stat span { color: #5b6d94; font-size: 12px; font-weight: 700; }
+.dashboard-stat.warning { border-color: #efcb74; background: #fff9e9; }
+.dashboard-stat.warning strong { color: #8a5b00; }
+.dashboard-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; }
+.dashboard-panel { min-height: 158px; padding: 18px; border: 1px solid #d8e1f2; border-radius: 12px; background: #fff; }
+.dashboard-panel h2 { margin-bottom: 12px; font-size: 17px; }
+.dashboard-tanks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.dashboard-tank { padding: 13px; border-radius: 9px; background: #f7f9ff; border: 1px solid #e0e7f5; }
+.dashboard-tank strong { display: block; color: #1c3584; font-size: 14px; }
+.dashboard-tank b { display: block; margin-top: 6px; font: 700 22px Outfit, sans-serif; color: #176747; }
+.dashboard-tank.warning b { color: #8a5b00; }.dashboard-tank.critical b { color: #a41528; }
+.dashboard-list { display: grid; gap: 8px; }
+.dashboard-list-item { padding: 10px 0; border-bottom: 1px solid #e6ebf5; color: #263b72; font-size: 13px; line-height: 1.4; }
+.dashboard-list-item:last-child { border-bottom: 0; }.dashboard-list-item small { display: block; margin-top: 2px; color: #7382a2; }
+.dashboard-empty { color: #617194; font-size: 13px; }.backup-note { margin: 18px 0 0; color: #657699; font-size: 12px; line-height: 1.4; }
+.user-attention { color: #8a5b00 !important; font-weight: 700; }
 .fuel-minimums-form { display: grid; grid-template-columns: 1fr 145px 145px auto; gap: 12px; align-items: end; margin-top: 16px; padding: 14px; border: 1px solid #d5deee; border-radius: 10px; background: #f8faff; }
 .fuel-minimums-form strong { padding-bottom: 11px; color: #1b3584; font: 700 14px Outfit, sans-serif; }
 .fuel-minimums-form label, .fuel-adjustment-form label { margin: 0; color: var(--ink); font-size: 13px; font-weight: 700; }
@@ -295,7 +317,7 @@ th { background: #eef2ff; color: #324a91; }
   .reconciliation-filters .secondary-button { width: 100%; }
   .driver-assignment-form { grid-template-columns: 1fr; }
   .driver-assignment-form .primary-button { grid-column: auto; width: 100%; }
-  .tank-balance-grid, .fuel-purchase-form, .fuel-minimums-form, .fuel-adjustment-form, .personnel-control-form { grid-template-columns: 1fr; }
+  .tank-balance-grid, .fuel-purchase-form, .fuel-minimums-form, .fuel-adjustment-form, .personnel-control-form, .dashboard-summary, .dashboard-grid { grid-template-columns: 1fr; }
   .fuel-purchase-form .compact-upload, .fuel-purchase-form .primary-button { grid-column: auto; width: 100%; }
   .fuel-minimums-form strong, .fuel-minimums-form .secondary-button, .fuel-adjustment-form .adjustment-reason, .fuel-adjustment-form .secondary-button { grid-column: auto; width: 100%; }
   .personnel-wide { grid-column: auto; }
